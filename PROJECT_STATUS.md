@@ -12,13 +12,16 @@
 
 ## Current Work
 
-No tasks are marked IN PROGRESS. **M0-05** remains open. The previous clean install encountered DNS errors and used an offline fallback with installed packages.
+**M1-01** is IN PROGRESS. The [proposed HTTP contract](README.md#mvp-http-contract-proposed) is documented and awaiting approval under [ADR-006](DECISIONS.md#adr-006--mvp-http-contract). **M0-05** remains open. The previous clean install encountered DNS errors and used an offline fallback with installed packages.
+
+The [database schema](docs/database-schema.md) records the approved frame identity and millisecond storage rules under [ADR-008](DECISIONS.md#adr-008--frame-identity-and-media-timestamps). Same-video constraints and indexing are proposed in ADR-009 and ADR-010. **M1-02** remains TODO pending review and migration verification. The proposed HTTP contract still returns timestamps in seconds.
 
 ## Blocked
 
 - **M0-06** — PostgreSQL and Qdrant readiness remain unverified because Docker daemon socket access is denied.
 - **M0-07** — The live HTTP smoke test remains unverified because the environment blocks local socket creation.
+- **M1-03** — Member 1's upload and validation task is waiting on **M1-01**.
 
 ## Next Recommended Task
 
-Start **M1-01**. Define the upload and search contracts, including UUIDs, timestamps, preview references, and error responses. This work can proceed while the M0 runtime checks wait for a suitable environment. See [TASKS.md](TASKS.md) for dependencies and acceptance criteria.
+Review the proposed upload, search, preview, and error conventions in **ADR-006** and record the approval to complete **M1-01**. **M1-03** is the first task for Member 1 once that dependency is complete. See [TASKS.md](TASKS.md) for acceptance criteria.

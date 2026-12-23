@@ -16,10 +16,14 @@ M0–M4 are the MVP milestones. Dependencies indicate which tasks must finish be
 
 | Task ID | Description | Owner | Status | Dependencies | Acceptance criteria |
 | --- | --- | --- | --- | --- | --- |
-| M1-01 | Define the MVP API and data contracts | Shared | TODO | M0-04 | Document upload and search interfaces, UUIDs, timestamps in seconds, preview references, and expected error responses. |
+| M1-01 | Define the MVP API and data contracts | Shared | IN PROGRESS | M0-04 | Document upload and search interfaces, UUIDs, timestamps in seconds, preview references, and expected error responses. |
 | M1-02 | Define the database schema and migration path | Shared | TODO | M0-06, M1-01 | Define video and frame records, their relationship, and uniqueness rules for repeat indexing. Verify migrations on an empty PostgreSQL database. |
 | M1-03 | Implement upload and validation | Member 1 | TODO | M1-01 | A valid fixture is saved as the original under a UUID. Invalid inputs fail with a documented response and leave no partial file. |
 | M1-04 | Extract and persist video metadata | Member 1 | TODO | M1-02, M1-03 | FFprobe extracts duration and dimensions from a known fixture. PostgreSQL stores them against the video UUID, and probe failures have a tested error path. |
+
+**M1-01 progress** — The [README HTTP contract](README.md#mvp-http-contract-proposed) covers upload, search, preview access, and errors. [ADR-006](DECISIONS.md#adr-006--mvp-http-contract) records the proposal. M1-01 is awaiting approval, and M1-03 is waiting on M1-01.
+
+**M1-02 progress** — The [database schema](docs/database-schema.md) records the approved frame key, nullable segment link, millisecond offsets, and Qdrant identity under [ADR-008](DECISIONS.md#adr-008--frame-identity-and-media-timestamps). Composite FKs, indexing states, retries, and configuration metadata are proposed. M1-02 remains TODO pending review, a migration path, and PostgreSQL verification.
 
 ## M2 — Frame Processing and Visual Indexing
 
@@ -27,8 +31,8 @@ M0–M4 are the MVP milestones. Dependencies indicate which tasks must finish be
 | --- | --- | --- | --- | --- | --- |
 | M2-01 | Sample and save preview frames | Member 1 | TODO | M1-04 | A fixture yields previews on disk at a configurable fixed interval. Recorded timestamps match the fixture within a documented tolerance. |
 | M2-02 | Generate OpenCLIP image embeddings | Member 1 | TODO | M2-01 | CPU inference processes bounded batches and returns vectors of the expected dimension. The model name and checkpoint version are recorded. |
-| M2-03 | Persist frame metadata in PostgreSQL | Member 1 | TODO | M1-02, M2-01, M2-02 | Frame UUIDs link to video UUIDs, timestamps, preview references, and embedding identity. Repeating the same indexing run does not duplicate records. |
-| M2-04 | Upsert frame vectors into Qdrant | Member 1 | TODO | M0-06, M2-02, M2-03 | Points use frame UUIDs and a collection compatible with the embedding model. Repeating an upsert leaves the expected point count. |
+| M2-03 | Persist frame metadata in PostgreSQL | Member 1 | TODO | M1-02, M2-01, M2-02 | Store the video UUID, millisecond offset, preview reference, sampling method, and sampling version with each frame UUID. Repeating the same sampling run preserves each frame UUID under the agreed unique key. |
+| M2-04 | Upsert frame vectors into Qdrant | Member 1 | TODO | M0-06, M2-02, M2-03 | Point IDs equal frame UUIDs. Each collection uses one embedding model and version. Repeating an upsert leaves the expected point count. |
 
 ## M3 — Basic Natural Language Retrieval
 

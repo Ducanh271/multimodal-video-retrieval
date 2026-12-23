@@ -41,3 +41,43 @@ These records reflect the [README](README.md) and explicit project requirements.
 - **Decision** — Normalize the query, embed it, retrieve candidates from Qdrant, validate metadata in PostgreSQL, and return results in similarity order.
 - **Reason** — This establishes a measurable baseline using the MVP's visual embeddings.
 - **Consequences** — Results provide a video UUID, timestamp, and preview. Temporal reasoning, hybrid retrieval, and advanced reranking can be evaluated after the baseline.
+
+## ADR-006 — MVP HTTP contract
+
+- **Status** — PROPOSED
+- **Context** — M1-01 needs an HTTP contract for the agreed upload and retrieval behavior before implementation can start.
+- **Decision** — Propose `POST /videos` with one multipart `file` and a `201` response containing `video_id`. Propose `POST /search` with a JSON `query` and a `200` response containing a `results` array. Each result has `video_id`, `timestamp_seconds`, and `preview_url`. Use lowercase hyphenated UUIDs and numeric seconds from the start of the video. Fetch previews through the returned relative path with `GET /videos/{video_id}/frames/{frame_id}/preview`. Use one JSON error envelope and the status mappings in the [README contract](README.md#mvp-http-contract-proposed).
+- **Reason** — These interfaces expose the existing MVP behavior with one upload field, one query field, and a preview path resolved by video and frame identity.
+- **Consequences** — If approved, ingestion and retrieval will share the documented wire formats. Preview access resolves the IDs to a locally stored image. M1-01 remains open until agreement is recorded.
+
+## ADR-007 — Real-world recording time
+
+- **Status** — PROPOSED
+- **Context** — Media offsets locate content within a video. Recording start and system receipt are separate real-world timestamps, and recording metadata may be missing or unreliable.
+- **Decision** — Extend `VIDEOS` with nullable `recorded_at` (`TIMESTAMPTZ`), nullable `recorded_at_source` (string), nullable `recorded_at_confidence` (numeric, 0 to 1 inclusive), and non-null `uploaded_at` (`TIMESTAMPTZ`). `uploaded_at` records system receipt and must never substitute for `recorded_at`. Store NULL confidence when unknown or unassessed. Suggested source strings are `camera_metadata`, `container_metadata`, `user_provided`, `inferred`, and `unknown`. The source enum remains undecided.
+- **Reason** — Separating these timestamps preserves the distinction between when a video was recorded and when the system received it.
+- **Consequences** — Consumers must account for missing or unreliable recording time. ADR-008 defines the storage unit for media offsets. See the [proposed schema](docs/database-schema.md#timestamp-semantics).
+
+## ADR-008 — Frame identity and media timestamps
+
+- **Status** — ACCEPTED
+- **Context** — Fixed-interval frame indexing can precede segment creation, and repeat indexing needs a stable frame identity across PostgreSQL and Qdrant.
+- **Decision** — Keep segments and allow `frames.segment_id` to be NULL. Use the frame UUID (`frames.id`) as the Qdrant point ID and omit `embedding_id`. Store video-relative timestamps as `BIGINT` milliseconds, using `timestamp_ms` for frames and millisecond start and end fields for intervals. Enforce `UNIQUE (video_id, timestamp_ms, sampling_method, sampling_version)` on frames. Each MVP Qdrant collection holds embeddings for one model and version.
+- **Reason** — Frames can be indexed before segmentation. The composite uniqueness rule identifies a sample across retries, and the frame UUID links its metadata and vector directly.
+- **Consequences** — The PostgreSQL storage unit changes to milliseconds. The existing proposed HTTP response in ADR-006 still exposes numeric `timestamp_seconds` and converts from stored milliseconds at the API boundary.
+
+## ADR-009 — Same-video relational integrity
+
+- **Status** — PROPOSED
+- **Context** — A foreign key to a single parent UUID can confirm a referenced row exists while permitting a frame, observation, or relationship to point across videos.
+- **Decision** — Require same-video associations with composite FKs on IDs and `video_id`, using parent `UNIQUE (id, video_id)` keys. An optional segment uses `MATCH SIMPLE`. Observations carry one `video_id` shared by their frame and object instance. Relationships carry one `video_id` shared by both endpoints, so relationships covered by the MVP design can only connect instances from the same video.
+- **Reason** — Sharing the video key lets PostgreSQL enforce the intended source timeline.
+- **Consequences** — The [schema](docs/database-schema.md#constraints-and-indexes) includes the composite key targets and proposed supporting indexes. Object and relationship processing remains outside current MVP implementation scope.
+
+## ADR-010 — Indexing retries and versioned configuration
+
+- **Status** — PROPOSED
+- **Context** — Indexing writes to PostgreSQL, Qdrant, and the filesystem, so an interrupted attempt may leave partial outputs.
+- **Decision** — Track `uploaded`, `indexing`, `indexed`, and `failed` on the video. Run inside the monolith without a message queue. Retry with the same sampling profile and collection, preserving the frame UUID with a PostgreSQL upsert on the approved frame key and upserting the vector with that UUID. Record the method and sampling version per frame and maintain sampling parameters and the collection's model and checkpoint/version in deployment configuration. Use no model-management table for the MVP.
+- **Reason** — Repeat attempts can finish partial work while preserving the frame and vector identity. Versioned configuration ties existing data to the settings that produced it.
+- **Consequences** — Mark a video indexed only after all writes finish. Recovery from an interrupted attempt and configuration cutover remain open in the [schema](docs/database-schema.md#open-questions).

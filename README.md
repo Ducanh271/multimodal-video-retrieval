@@ -12,6 +12,71 @@ The API runs as a modular monolith. It will handle ingestion and retrieval in on
 
 Start with one CPU model and bounded frame batches. Load the model only when indexing or retrieval needs it. Richer query understanding and reranking can be added once similarity search works.
 
+See the [proposed database schema](docs/database-schema.md) for the full ERD, table definitions, and recording-time semantics.
+
+## MVP API behavior
+
+- **Upload** — Accept a video for validation. Save a valid upload unchanged on the local filesystem under a video UUID. Reject invalid uploads without leaving partial files.
+- **Search** — Accept a natural-language query, normalize whitespace, and reject empty queries. Return matches in similarity order. Each match includes a video UUID, a timestamp in seconds, and a usable reference to a preview frame. A valid query can return no matches.
+
+### MVP HTTP contract (PROPOSED)
+
+The HTTP details below are pending approval under [ADR-006](DECISIONS.md#adr-006--mvp-http-contract).
+
+#### Upload video
+
+`POST /videos` takes `multipart/form-data` with one required binary part named `file`. There are no other request fields. After validation and storage of the original, the API returns `201 Created` with `application/json`.
+
+```json
+{"video_id":"550e8400-e29b-41d4-a716-446655440000"}
+```
+
+A malformed multipart body returns `400`, an unsupported request content type returns `415`, and a missing or repeated `file` part or a file that fails video validation returns `422`.
+
+#### Search videos
+
+`POST /search` takes `application/json` with one required string field, `query`. A query that is empty after whitespace normalization returns `422`.
+
+```json
+{"query":"Find a person wearing a red shirt near a motorcycle"}
+```
+
+The API returns `200 OK` with `application/json`. The `results` array is in descending similarity order and is empty when no matches qualify.
+
+```json
+{
+  "results": [
+    {
+      "video_id": "550e8400-e29b-41d4-a716-446655440000",
+      "timestamp_seconds": 12.5,
+      "preview_url": "/videos/550e8400-e29b-41d4-a716-446655440000/frames/550e8400-e29b-41d4-a716-446655440001/preview"
+    }
+  ]
+}
+```
+
+Video and frame UUIDs in responses use lowercase hyphenated strings. The timestamp is a nonnegative JSON number measured in seconds from the start of the original video. Malformed JSON returns `400`, an unsupported request content type returns `415`, and a missing, non-string, or blank query returns `422`.
+
+#### Fetch a preview
+
+`preview_url` is a path relative to the API origin. Clients request it with `GET /videos/{video_id}/frames/{frame_id}/preview`. The frame UUID identifies the sampled frame, and the video UUID must match the frame's parent video and the search result's `video_id`. A successful response is `200 OK` with the image bytes and their image media type. Invalid UUID syntax returns `422`. A missing preview or a frame that does not belong to the requested video returns `404`.
+
+#### Error responses
+
+The three endpoints return errors as `application/json` with an `error` object containing a string `code` for clients and a string `message` for people.
+
+| HTTP status | Error code | When returned |
+| --- | --- | --- |
+| `400 Bad Request` | `malformed_request` | The multipart or JSON body cannot be parsed. |
+| `404 Not Found` | `preview_not_found` | No preview is available for the requested video and frame pair. |
+| `415 Unsupported Media Type` | `unsupported_media_type` | The request content type does not match the endpoint. |
+| `422 Unprocessable Content` | `validation_error` | The parsed input fails endpoint validation. |
+| `500 Internal Server Error` | `internal_error` | An unexpected server failure. The message is generic. |
+
+```json
+{"error":{"code":"validation_error","message":"The query must not be blank."}}
+```
+
 ## Project layout
 
 ```text

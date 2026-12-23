@@ -12,3 +12,23 @@ Entries are ordered from earliest to latest.
 - **Documentation changes** — Added milestone tasks, a status dashboard, architecture decisions, and this changelog. Appended the tracking workflow to the contributor guide.
 - **Independently verified** — Inspected the current files and reran both in-process health tests successfully in the existing environment. Uvicorn loaded the application, OpenAPI exposed the health route, and Compose validated and listed both services.
 - **Runtime verification pending** — Docker daemon access and local socket creation were denied. Database readiness and live API liveness remain unverified. The clean dependency install was not repeated during this documentation task.
+
+## 2026-12-23 — MVP API contract review
+
+- Consolidated the agreed upload and search behavior in the README and recorded the missing HTTP contract details in project tracking.
+- Kept M1-01 at TODO pending those details. M1-03 still depends on M1-01.
+
+## 2026-12-23 — Proposed MVP HTTP contract
+
+- Documented upload, search, preview access, and error responses in the README and recorded the proposal in ADR-006.
+- Moved M1-01 to IN PROGRESS pending approval. M1-03 remains queued behind it.
+
+## 2026-12-23 — Proposed database schema
+
+- Documented the seven-table baseline ERD, field meanings, storage boundaries, timestamp semantics, and open questions.
+- Added proposed ADR-007 for real-world recording time. M1-02 remains TODO, and M1-01 still awaits HTTP contract approval.
+
+## 2026-12-23 — MVP schema review
+
+- Recorded the approved nullable segment reference, frame UUID as the Qdrant point ID, millisecond media offsets, frame uniqueness, and one embedding model/version per collection in ADR-008.
+- Documented PostgreSQL columns and indexes and proposed same-video foreign keys, indexing retries, and versioned configuration in ADR-009 and ADR-010. The proposed HTTP response still uses seconds. M1-01 and M1-02 remain open.
