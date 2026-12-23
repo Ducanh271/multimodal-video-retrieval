@@ -28,7 +28,6 @@ from .video_repository import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-DEFAULT_MAX_BYTES = 100 * 1024 * 1024
 MAX_HEADER_BYTES = 16 * 1024
 MAX_MULTIPART_OVERHEAD = MAX_HEADER_BYTES + 1024
 MP4_BRANDS = frozenset({
@@ -223,9 +222,7 @@ async def upload_video(
         if not boundary or len(boundary) > 70:
             raise UploadError(400, "Invalid multipart boundary.")
 
-        max_bytes = int(os.environ.get("VIDEO_UPLOAD_MAX_BYTES", str(DEFAULT_MAX_BYTES)))
-        if max_bytes <= 0:
-            raise ValueError("VIDEO_UPLOAD_MAX_BYTES must be positive")
+        max_bytes = request.app.state.upload_max_bytes
         root = Path(os.environ.get("VIDEO_STORAGE_DIR", "data/videos")).resolve()
         root.mkdir(parents=True, exist_ok=True)
         video_id = uuid4()

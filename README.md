@@ -91,27 +91,42 @@ compose.yaml                PostgreSQL and Qdrant
 
 Use Python 3.12 or newer with `venv` and `pip`. The commands below use Fedora's default `python3`. Use an explicit interpreter if your default is older. Docker with the Compose plugin is needed for the optional databases. Upload validation requires `ffprobe` on PATH. The upload tests use `ffmpeg` to generate small video fixtures and use test doubles for PostgreSQL. OpenCV and OpenCLIP can be added when their features land.
 
+Clone the repository and run the following from its root. On first setup, copy `.env.dev.example` to `.env.dev`, restrict access to the file, and set two new, distinct passwords. Docker Compose reads this file for the separate development project. The existing `.env` continues to configure the original PostgreSQL and Qdrant services.
+
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[dev]'
-python -m unittest discover -s tests -v
-python -m uvicorn video_retrieval.main:app --reload
+test -e .env.dev || cp .env.dev.example .env.dev
+chmod 600 .env.dev
+# Set DEV_POSTGRES_BOOTSTRAP_PASSWORD and DEV_POSTGRES_RUNTIME_PASSWORD in .env.dev.
+make install
+make postgres
+make init-dev
+make dev
 ```
 
-In another terminal, run `curl --fail http://127.0.0.1:8000/health`. Expect `{"status":"ok"}`. The endpoint checks API liveness and requires no databases or model files. Uvicorn provides access and error logs. Set `UVICORN_LOG_LEVEL` in the shell to change verbosity. Interactive API docs are at `http://127.0.0.1:8000/docs`.
+`make postgres` starts only `postgres-dev` in the `video-retrieval-dev` Compose project. It publishes PostgreSQL on `127.0.0.1:5433` and uses the `video-retrieval-dev-pgdata` volume. `make init-dev` uses `video_retrieval_dev_admin` to prepare `video_retrieval_dev`, apply migration 0001 when needed, and set up the restricted `video_retrieval_dev_app` role. Repeat setup preserves the existing data and passwords. Use the same passwords for an existing volume.
+
+`make dev` checks the schema and uses the runtime role before starting Uvicorn at `127.0.0.1:8000` with reload. It saves uploads under `data/dev-videos`. The API and `make db` use the runtime role, which can read and insert video metadata and read the migration ledger.
 
 ### Run video uploads locally
 
-Upload uses a PostgreSQL database with migration 0001 applied. Export the `POSTGRES_*` settings from `.env.example` in the Uvicorn process environment and supply your local password. The Compose setup starts PostgreSQL. Use the migration instructions below to provision a separate test database.
+Open [Swagger UI](http://127.0.0.1:8000/docs) and use **POST /videos** → **Try it out** to upload an MP4, or use curl.
 
-- `VIDEO_STORAGE_DIR` defaults to `data/videos`. Originals are saved under `<video_id>.mp4`, and the database stores that path relative to the configured directory.
-- `VIDEO_UPLOAD_MAX_BYTES` defaults to `104857600` (100 MiB). Upload accepts only MP4 and checks the actual container and a bounded initial frame sample with `ffprobe`.
+- Originals are saved under `data/dev-videos/<video_id>.mp4`, and the database stores the path relative to `data/dev-videos`.
+- `VIDEO_UPLOAD_MAX_BYTES` defaults to `104857600` (100 MiB) when omitted. Startup rejects values that are not positive integers. Upload accepts only MP4 and checks the actual container and a bounded initial frame sample with `ffprobe`.
 - If a PostgreSQL commit is uncertain, the application checks for the video UUID. If it still cannot confirm the outcome, it keeps the original and logs the UUID for reconciliation. Use that UUID to compare the original with the PostgreSQL record once the database is available.
 
 ```bash
 curl --fail-with-body -F 'file=@example.mp4' http://127.0.0.1:8000/videos
 ```
+
+In another terminal, run `make db` to open `psql` on `video_retrieval_dev` and compare the returned UUID with PostgreSQL:
+
+```sql
+SELECT id, filename, status, storage_path, uploaded_at
+FROM public.videos ORDER BY uploaded_at DESC LIMIT 10;
+```
+
+Use `\q` to exit and run `make test` for the in-process unit tests. These tests use database doubles and run independently of PostgreSQL. `GET /health` returning `{"status":"ok"}` confirms API liveness. Use the development startup check or PostgreSQL to verify the schema. Stop the API with Ctrl+C and PostgreSQL with `make stop`, which preserves the container's volume.
 
 ## Local databases
 

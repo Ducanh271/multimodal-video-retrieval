@@ -14,6 +14,10 @@
 
 ## Current Work
 
+Use `make init-dev` for first-time database setup, `make dev` to start the local upload API, and `make db` to inspect `video_retrieval_dev` on the separate PostgreSQL instance at loopback port 5433. Verified restricted runtime privileges, developer upload and fixture cleanup, and all 27 unit tests. Migration and integration checks on the original instance remain separate.
+
+Development startup now validates the PostgreSQL endpoint and audits effective runtime privileges. Repeat initialization reports privilege drift without updating grants. All 43 unit tests passed.
+
 **M1-01** is IN PROGRESS. The [proposed HTTP contract](README.md#mvp-http-contract-proposed) is documented and awaiting approval under [ADR-006](DECISIONS.md#adr-006--mvp-http-contract). **M0-05** remains open. The previous clean install encountered DNS errors and used an offline fallback with installed packages.
 
 ## Blocked

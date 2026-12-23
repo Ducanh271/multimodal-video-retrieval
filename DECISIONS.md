@@ -82,3 +82,10 @@ These records reflect the [README](README.md) and explicit project requirements.
 - **Decision** — Track `uploaded`, `indexing`, `indexed`, and `failed` on the video. Run inside the monolith without a message queue. Retry with the same sampling profile and collection, preserving the frame UUID with a PostgreSQL upsert on the approved frame key and upserting the vector with that UUID. Record the method and sampling version per frame and maintain sampling parameters and the collection's model and checkpoint/version in deployment configuration. Use no model-management table for the MVP.
 - **Reason** — Repeat attempts can finish partial work while preserving the frame and vector identity. Versioned configuration ties existing data to the settings that produced it.
 - **Consequences** — Mark a video indexed only after all writes finish. Recovery from an interrupted attempt and configuration cutover remain open in the [schema](docs/database-schema.md#open-questions).
+
+## ADR-011 — Dedicated PostgreSQL instance for local development
+
+- **Status** — ACCEPTED
+- **Decision** — Run local development in a separate Compose project with its own PostgreSQL service, volume, loopback port, and credentials. Reserve the development bootstrap role for setup and schema changes. Give the runtime role only the database, schema, and table privileges used by upload and local inspection.
+- **Reason** — The existing instance grants database access to PUBLIC. A separate instance gives development an independent access boundary and keeps its setup separate from the existing databases and volume.
+- **Consequences** — The development Make targets manage the separate instance. The existing instance continues to host the integration database with its existing configuration.

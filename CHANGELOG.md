@@ -50,3 +50,7 @@ Entries are ordered from earliest to latest.
 ## 2026-12-23 — PostgreSQL upload verification
 
 - Verified successful upload, invalid and malformed input, size limits, rejected writes, and commit reconciliation on `video_retrieval_migration_test`. Fixed cleanup after PostgreSQL explicitly rejects a commit with SQLSTATE `40001`. All 16 unit tests passed. A separate live PostgreSQL run passed 10 integration scenarios, including cleanup. The integration runner was used outside the repository. Completed M1-03.
+
+## 2026-12-24 — Dedicated development PostgreSQL instance
+
+- Added a separate Compose project, volume and credentials for development. The API and `make db` use a restricted runtime role. Development Make targets report sanitized Compose failures, and the API validates the upload limit at startup.

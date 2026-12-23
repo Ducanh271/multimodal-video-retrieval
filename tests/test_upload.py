@@ -5,13 +5,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient, Response
 from psycopg.errors import SerializationFailure
 
+from video_retrieval.database_safety import DatabaseTargetError
 from video_retrieval.main import app
+from video_retrieval.runtime_privileges import EFFECTIVE_PRIVILEGES, EXPECTED_PRIVILEGES
+from video_retrieval.upload_settings import DEFAULT_MAX_BYTES, UploadConfigurationError
 from video_retrieval.uploads import get_video_repository
 from video_retrieval.video_repository import (
     CommitUncertain,
@@ -63,6 +66,8 @@ class UploadTests(IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(
             app.dependency_overrides, {get_video_repository: repository_override}
         ))
+        self.enterContext(patch("video_retrieval.main.audited_development_connection"))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
         self.client = await self.enterAsyncContext(AsyncClient(
             transport=ASGITransport(app=app), base_url="http://testserver"
         ))
@@ -107,7 +112,8 @@ class UploadTests(IsolatedAsyncioTestCase):
         for name, (content, limit) in cases.items():
             with self.subTest(case=name):
                 with patch.dict(os.environ, {"VIDEO_UPLOAD_MAX_BYTES": str(limit)}):
-                    response = await self.post_video(content)
+                    async with app.router.lifespan_context(app):
+                        response = await self.post_video(content)
                 self.assert_error(response, 422, "validation_error")
                 self.assert_no_files()
         self.repository.save.assert_not_called()
@@ -240,3 +246,218 @@ class PostgresVideoRepositoryTests(TestCase):
             self.connection.execute.assert_called_with(
                 "SELECT 1 FROM videos WHERE id = %s", (self.video.id,)
             )
+
+
+class DatabaseTargetTests(TestCase):
+    def test_development_checks_the_writing_connection(self) -> None:
+        video = VideoMetadata(uuid4(), "clip.mp4", "clip.mp4", datetime.now(UTC))
+        with patch.dict(os.environ, {
+            "VIDEO_RETRIEVAL_DB_MODE": "development",
+            "POSTGRES_DB": "video_retrieval_dev",
+            "POSTGRES_USER": "video_retrieval_dev_app",
+            "POSTGRES_HOST": "127.0.0.1",
+            "POSTGRES_PORT": "5433",
+            "PGHOSTADDR": "127.0.0.1",
+            "POSTGRES_PASSWORD": "test-only",
+        }), patch("psycopg.connect") as connect:
+            connection = connect.return_value
+            connection.execute.return_value.fetchone.side_effect = [
+                ("video_retrieval_dev",), ("video_retrieval_dev_app",),
+            ]
+            PostgresVideoRepository().save(video)
+            self.assertEqual(connect.call_args.kwargs["dbname"], "video_retrieval_dev")
+            self.assertEqual(connect.call_args.kwargs["host"], "127.0.0.1")
+            self.assertEqual(connect.call_args.kwargs["hostaddr"], "127.0.0.1")
+            self.assertEqual(connect.call_args.kwargs["port"], "5433")
+            self.assertEqual(connection.execute.call_args_list[:2], [
+                call("SELECT current_database()"), call("SELECT current_user"),
+            ])
+            self.assertIn("INSERT INTO videos", connection.execute.call_args.args[0])
+            connection.commit.assert_called_once()
+
+    def assert_development_rejects_endpoint_before_writing(self, setting: str, value: str) -> None:
+        video = VideoMetadata(uuid4(), "clip.mp4", "clip.mp4", datetime.now(UTC))
+        settings = {
+            "VIDEO_RETRIEVAL_DB_MODE": "development",
+            "POSTGRES_DB": "video_retrieval_dev",
+            "POSTGRES_USER": "video_retrieval_dev_app",
+            "POSTGRES_HOST": "127.0.0.1",
+            "POSTGRES_PORT": "5433",
+            "PGHOSTADDR": "127.0.0.1",
+            "POSTGRES_PASSWORD": "test-only",
+        }
+        settings[setting] = value
+        with patch.dict(os.environ, settings), patch("psycopg.connect") as connect:
+            with self.assertRaisesRegex(DatabaseTargetError, "127.0.0.1:5433"):
+                PostgresVideoRepository().save(video)
+            connect.assert_not_called()
+
+    def test_development_rejects_legacy_port_before_connecting(self) -> None:
+        self.assert_development_rejects_endpoint_before_writing("POSTGRES_PORT", "5432")
+
+    def test_development_rejects_another_host_before_connecting(self) -> None:
+        self.assert_development_rejects_endpoint_before_writing("POSTGRES_HOST", "other.example")
+
+    def test_development_rejects_a_libpq_hostaddr_override(self) -> None:
+        self.assert_development_rejects_endpoint_before_writing("PGHOSTADDR", "192.0.2.9")
+
+    def test_development_rejects_bootstrap_role_before_connecting(self) -> None:
+        with patch.dict(os.environ, {
+            "VIDEO_RETRIEVAL_DB_MODE": "development",
+            "POSTGRES_DB": "video_retrieval_dev",
+            "POSTGRES_USER": "video_retrieval_dev_admin",
+        }), patch("psycopg.connect") as connect:
+            with self.assertRaises(DatabaseTargetError):
+                PostgresVideoRepository()._connect()
+            connect.assert_not_called()
+
+    def test_unknown_database_is_rejected_before_an_insert(self) -> None:
+        video = VideoMetadata(uuid4(), "clip.mp4", "clip.mp4", datetime.now(UTC))
+        with patch.dict(os.environ, {
+            "VIDEO_RETRIEVAL_DB_MODE": "development",
+            "POSTGRES_DB": "another_database",
+        }), patch("psycopg.connect") as connect:
+            with self.assertRaises(DatabaseTargetError):
+                PostgresVideoRepository().save(video)
+            connect.assert_not_called()
+
+    def test_rejects_mismatched_database_before_connecting(self) -> None:
+        for mode, database in (
+            ("development", "video_retrieval"),
+            ("development", "video_retrieval_migration_test"),
+            ("integration-test", "video_retrieval_dev"),
+        ):
+            with self.subTest(mode=mode, database=database):
+                with patch.dict(os.environ, {
+                    "VIDEO_RETRIEVAL_DB_MODE": mode,
+                    "POSTGRES_DB": database,
+                }), patch("psycopg.connect") as connect:
+                    with self.assertRaises(DatabaseTargetError):
+                        PostgresVideoRepository()._connect()
+                    connect.assert_not_called()
+
+    def test_rejects_unexpected_connected_database_before_insert(self) -> None:
+        video = VideoMetadata(uuid4(), "clip.mp4", "clip.mp4", datetime.now(UTC))
+        with patch.dict(os.environ, {
+            "VIDEO_RETRIEVAL_DB_MODE": "development",
+            "POSTGRES_DB": "video_retrieval_dev",
+            "POSTGRES_USER": "video_retrieval_dev_app",
+            "POSTGRES_HOST": "127.0.0.1",
+            "POSTGRES_PORT": "5433",
+            "PGHOSTADDR": "127.0.0.1",
+            "POSTGRES_PASSWORD": "test-only",
+        }), patch("psycopg.connect") as connect:
+            connection = connect.return_value
+            connection.execute.return_value.fetchone.return_value = ("video_retrieval",)
+            with self.assertRaises(DatabaseTargetError):
+                PostgresVideoRepository().save(video)
+            connection.execute.assert_called_once_with("SELECT current_database()")
+            connection.commit.assert_not_called()
+            connection.close.assert_called_once()
+
+    def test_integration_checks_the_writing_connection(self) -> None:
+        video = VideoMetadata(uuid4(), "clip.mp4", "clip.mp4", datetime.now(UTC))
+        with patch.dict(os.environ, {
+            "VIDEO_RETRIEVAL_DB_MODE": "integration-test",
+            "POSTGRES_DB": "video_retrieval_migration_test",
+            "POSTGRES_HOST": "integration.example",
+            "POSTGRES_PORT": "5544",
+            "POSTGRES_PASSWORD": "test-only",
+        }), patch("psycopg.connect") as connect:
+            connection = connect.return_value
+            connection.execute.return_value.fetchone.return_value = ("video_retrieval_migration_test",)
+            PostgresVideoRepository().save(video)
+            self.assertEqual(connect.call_args.kwargs["host"], "integration.example")
+            self.assertEqual(connect.call_args.kwargs["port"], "5544")
+            self.assertEqual(connection.execute.call_args_list[0], call("SELECT current_database()"))
+            self.assertIn("INSERT INTO videos", connection.execute.call_args.args[0])
+            connection.commit.assert_called_once()
+
+
+class UploadStartupTests(IsolatedAsyncioTestCase):
+    async def test_unexpected_delete_privilege_fails_asgi_startup(self) -> None:
+        settings = {
+            "VIDEO_RETRIEVAL_DB_MODE": "development",
+            "POSTGRES_HOST": "127.0.0.1",
+            "POSTGRES_PORT": "5433",
+            "PGHOSTADDR": "127.0.0.1",
+            "POSTGRES_PASSWORD": "test-only",
+        }
+        responses = {
+            "SELECT current_database()": Mock(fetchone=Mock(return_value=("video_retrieval_dev",))),
+            "SELECT current_user": Mock(fetchone=Mock(return_value=("video_retrieval_dev_app",))),
+            EFFECTIVE_PRIVILEGES: Mock(fetchall=Mock(return_value=[
+                *EXPECTED_PRIVILEGES, ("table", "public.videos", "DELETE"),
+            ])),
+        }
+        receive = AsyncMock(side_effect=[{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}])
+        send = AsyncMock()
+        with patch.dict(os.environ, settings, clear=True), patch("psycopg.connect") as connect:
+            connection = connect.return_value
+
+            def execute(statement: str) -> Mock:
+                self.assertIs(connection.read_only, True)
+                return responses[statement]
+
+            connection.execute.side_effect = execute
+            with self.assertRaisesRegex(DatabaseTargetError, "unexpected DELETE on table public.videos"):
+                await app({"type": "lifespan", "state": {}}, receive, send)
+            self.assertEqual(connect.call_args.kwargs["hostaddr"], "127.0.0.1")
+            self.assertEqual(connect.call_args.kwargs["port"], "5433")
+            self.assertEqual(connection.execute.call_args_list, [call(query) for query in responses])
+            connection.commit.assert_not_called()
+            connection.close.assert_called_once()
+        self.assertEqual([event.args[0]["type"] for event in send.await_args_list], ["lifespan.startup.failed"])
+
+    async def test_integration_startup_does_not_connect_for_development_audit(self) -> None:
+        with patch.dict(os.environ, {
+            "VIDEO_RETRIEVAL_DB_MODE": "integration-test",
+            "POSTGRES_HOST": "integration.example",
+            "POSTGRES_PORT": "5544",
+            "VIDEO_UPLOAD_MAX_BYTES": "4096",
+        }), patch("psycopg.connect") as connect:
+            async with app.router.lifespan_context(app):
+                self.assertEqual(app.state.upload_max_bytes, 4096)
+            connect.assert_not_called()
+
+    async def test_invalid_development_endpoint_fails_startup(self) -> None:
+        with patch.dict(os.environ, {
+            "VIDEO_RETRIEVAL_DB_MODE": "development",
+            "POSTGRES_HOST": "127.0.0.1",
+            "PGHOSTADDR": "127.0.0.1",
+            "POSTGRES_PORT": "5432",
+        }), patch("psycopg.connect") as connect:
+            with self.assertRaisesRegex(DatabaseTargetError, "127.0.0.1:5433"):
+                async with app.router.lifespan_context(app):
+                    self.fail("An invalid endpoint allowed startup")
+            connect.assert_not_called()
+
+    async def assert_invalid_limit(self, value: str) -> None:
+        with patch.dict(os.environ, {"VIDEO_UPLOAD_MAX_BYTES": value}), patch("psycopg.connect") as connect:
+            with self.assertRaisesRegex(UploadConfigurationError, r"^VIDEO_UPLOAD_MAX_BYTES must be a positive integer\.$"):
+                async with app.router.lifespan_context(app):
+                    self.fail("Invalid configuration allowed startup")
+            connect.assert_not_called()
+
+    async def test_valid_limit_is_saved_at_startup(self) -> None:
+        with patch.dict(os.environ, {"VIDEO_UPLOAD_MAX_BYTES": "4096"}), patch(
+            "video_retrieval.main.audited_development_connection"
+        ):
+            async with app.router.lifespan_context(app):
+                self.assertEqual(app.state.upload_max_bytes, 4096)
+
+    async def test_zero_fails_startup(self) -> None:
+        await self.assert_invalid_limit("0")
+
+    async def test_negative_fails_startup(self) -> None:
+        await self.assert_invalid_limit("-1")
+
+    async def test_nonnumeric_fails_startup(self) -> None:
+        await self.assert_invalid_limit("invalid")
+
+    async def test_missing_limit_uses_default(self) -> None:
+        with patch.dict(os.environ), patch("video_retrieval.main.audited_development_connection"):
+            os.environ.pop("VIDEO_UPLOAD_MAX_BYTES", None)
+            async with app.router.lifespan_context(app):
+                self.assertEqual(app.state.upload_max_bytes, DEFAULT_MAX_BYTES)
+                self.assertEqual(app.state.upload_max_bytes, 104857600)

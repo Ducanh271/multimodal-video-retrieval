@@ -1,0 +1,26 @@
+name: video-retrieval-dev
+
+x-video-upload-max-bytes: "${VIDEO_UPLOAD_MAX_BYTES-104857600}"
+x-runtime-password: "${DEV_POSTGRES_RUNTIME_PASSWORD:?Set DEV_POSTGRES_RUNTIME_PASSWORD in .env.dev}"
+
+services:
+  postgres-dev:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: video_retrieval_dev_admin
+      POSTGRES_PASSWORD: ${DEV_POSTGRES_BOOTSTRAP_PASSWORD:?Set DEV_POSTGRES_BOOTSTRAP_PASSWORD in .env.dev}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U video_retrieval_dev_admin -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  postgres_dev_data:
+    name: video-retrieval-dev-pgdata

@@ -12,6 +12,10 @@ M0–M4 are the MVP milestones. Dependencies indicate which tasks must finish be
 | M0-04 | Establish project tracking | Shared | DONE | M0-01, M0-02, M0-03 | Tasks, dashboard, decisions, and changelog agree with repository evidence. IDs and dependencies validate, and AGENTS.md documents the tracking workflow. |
 | M0-05 | Verify a clean dependency install | Shared | TODO | M0-01 | A fresh virtual environment with package index access installs `.[dev]` and passes the health tests. The previous attempt hit DNS errors and the fallback reused installed packages. |
 
+**Local development isolation** — `make init-dev` provisions `video_retrieval_dev` on a separate Compose instance. Verified repeat setup, runtime privileges, upload and fixture cleanup, sanitized Compose diagnostics, startup limit validation, and 27 unit tests. The original PostgreSQL instance stayed in place.
+
+**Development guard follow-up** — Verified that development rejects other PostgreSQL endpoints before connecting, and that startup and repeat initialization reject unexpected effective runtime privileges. All 43 unit tests passed. Privilege drift scenarios ran on a disposable PostgreSQL instance.
+
 ## M1 — Video Ingestion
 
 | Task ID | Description | Owner | Status | Dependencies | Acceptance criteria |
