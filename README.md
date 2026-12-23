@@ -12,7 +12,7 @@ The API runs as a modular monolith. It will handle ingestion and retrieval in on
 
 Start with one CPU model and bounded frame batches. Load the model only when indexing or retrieval needs it. Richer query understanding and reranking can be added once similarity search works.
 
-See the [proposed database schema](docs/database-schema.md) for the full ERD, table definitions, and recording-time semantics.
+See the [database schema](docs/database-schema.md) for the migration 0001 tables, future-phase ERD, and recording-time semantics.
 
 ## MVP API behavior
 
@@ -115,3 +115,27 @@ curl --fail http://127.0.0.1:6333/readyz
 ```
 
 PostgreSQL and Qdrant listen on loopback ports 5432 and 6333 by default. If you change `QDRANT_PORT`, use that port for the readiness check. Compose uses named volumes, and `docker compose down` stops the services while preserving their data. PostgreSQL reads its initialization credentials when the data volume is first created. Use `.env` for local credentials and keep it out of version control. [Docker Compose environment variables](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation), [PostgreSQL image](https://hub.docker.com/_/postgres), [Qdrant monitoring](https://qdrant.tech/documentation/guides/monitoring/)
+
+### Apply and roll back migration 0001 on a test database
+
+Create a separate empty database for migration verification. These commands target `video_retrieval_migration_test`.
+
+```bash
+docker compose exec -T postgres sh -c \
+  'exec createdb -U "$POSTGRES_USER" video_retrieval_migration_test'
+docker compose exec -T postgres sh -c \
+  'exec psql -X -U "$POSTGRES_USER" -d video_retrieval_migration_test --single-transaction --set=ON_ERROR_STOP=1 -f -' \
+  < migrations/0001_mvp_schema.up.sql
+```
+
+The up script creates three business tables and records version 1 in the same transaction. Rerunning it with version 1 already recorded returns an error. With the application role, verify that `to_regclass('videos') = to_regclass('public.videos')`.
+
+Rollback deletes the three business tables and their rows. Run it on the disposable test database when version 1 is the latest applied migration.
+
+```bash
+docker compose exec -T postgres sh -c \
+  'exec psql -X -U "$POSTGRES_USER" -d video_retrieval_migration_test --single-transaction --set=ON_ERROR_STOP=1 -f -' \
+  < migrations/0001_mvp_schema.down.sql
+```
+
+The down script removes the version 1 record and preserves `public.schema_migrations`. Rerun the up command to verify reapplication.

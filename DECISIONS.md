@@ -52,9 +52,9 @@ These records reflect the [README](README.md) and explicit project requirements.
 
 ## ADR-007 — Real-world recording time
 
-- **Status** — PROPOSED
+- **Status** — ACCEPTED
 - **Context** — Media offsets locate content within a video. Recording start and system receipt are separate real-world timestamps, and recording metadata may be missing or unreliable.
-- **Decision** — Extend `VIDEOS` with nullable `recorded_at` (`TIMESTAMPTZ`), nullable `recorded_at_source` (string), nullable `recorded_at_confidence` (numeric, 0 to 1 inclusive), and non-null `uploaded_at` (`TIMESTAMPTZ`). `uploaded_at` records system receipt and must never substitute for `recorded_at`. Store NULL confidence when unknown or unassessed. Suggested source strings are `camera_metadata`, `container_metadata`, `user_provided`, `inferred`, and `unknown`. The source enum remains undecided.
+- **Decision** — Add nullable `recorded_at` (`TIMESTAMPTZ`), `recorded_at_source` (`TEXT`), and `recorded_at_confidence` (`NUMERIC`) to `videos`. Set `uploaded_at` to `TIMESTAMPTZ NOT NULL` for system receipt. Upload time must never substitute for recording time. Confidence has a CHECK for 0 to 1 inclusive and stays NULL when unknown or unassessed. Suggested source strings are `camera_metadata`, `container_metadata`, `user_provided`, `inferred`, and `unknown`. The source enum remains undecided.
 - **Reason** — Separating these timestamps preserves the distinction between when a video was recorded and when the system received it.
 - **Consequences** — Consumers must account for missing or unreliable recording time. ADR-008 defines the storage unit for media offsets. See the [proposed schema](docs/database-schema.md#timestamp-semantics).
 
@@ -68,11 +68,12 @@ These records reflect the [README](README.md) and explicit project requirements.
 
 ## ADR-009 — Same-video relational integrity
 
-- **Status** — PROPOSED
+- **Status** — PARTIALLY ACCEPTED
 - **Context** — A foreign key to a single parent UUID can confirm a referenced row exists while permitting a frame, observation, or relationship to point across videos.
-- **Decision** — Require same-video associations with composite FKs on IDs and `video_id`, using parent `UNIQUE (id, video_id)` keys. An optional segment uses `MATCH SIMPLE`. Observations carry one `video_id` shared by their frame and object instance. Relationships carry one `video_id` shared by both endpoints, so relationships covered by the MVP design can only connect instances from the same video.
+- **Accepted for MVP** — Use `frames(segment_id, video_id)` → `segments(id, video_id)` with `MATCH SIMPLE` and a parent `UNIQUE (id, video_id)`. The frame-to-video FK still applies when the frame has no segment. The video and segment FKs in migration 0001 use `ON DELETE NO ACTION` and `ON UPDATE NO ACTION`.
+- **Proposed for future phases** — Observations would share a `video_id` across the frame and object instance FKs, and relationships would share a `video_id` across both endpoint FKs. The resulting same-video rules and corresponding composite keys for the future tables remain proposed.
 - **Reason** — Sharing the video key lets PostgreSQL enforce the intended source timeline.
-- **Consequences** — The [schema](docs/database-schema.md#constraints-and-indexes) includes the composite key targets and proposed supporting indexes. Object and relationship processing remains outside current MVP implementation scope.
+- **Consequences** — The [schema](docs/database-schema.md#constraints-and-indexes) lists the MVP constraints and the future proposals. Migration 0001 creates no object or relationship tables.
 
 ## ADR-010 — Indexing retries and versioned configuration
 

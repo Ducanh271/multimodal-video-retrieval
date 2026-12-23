@@ -9,12 +9,11 @@
 - **M0-01 and M0-02** — Verified package import, the Uvicorn entry point, and the OpenAPI health contract. Both in-process health tests passed.
 - **M0-03** — Compose configuration validated and listed PostgreSQL and Qdrant.
 - **M0-04** — Established task tracking, decision records, and the changelog.
+- **M1-02** — Verified migration 0001 up → down → up, schema and integrity checks, version guards, ledger preservation, and the application role's search path on `video_retrieval_migration_test`. The test database is at version 1 with empty business tables.
 
 ## Current Work
 
 **M1-01** is IN PROGRESS. The [proposed HTTP contract](README.md#mvp-http-contract-proposed) is documented and awaiting approval under [ADR-006](DECISIONS.md#adr-006--mvp-http-contract). **M0-05** remains open. The previous clean install encountered DNS errors and used an offline fallback with installed packages.
-
-The [database schema](docs/database-schema.md) records the approved frame identity and millisecond storage rules under [ADR-008](DECISIONS.md#adr-008--frame-identity-and-media-timestamps). Same-video constraints and indexing are proposed in ADR-009 and ADR-010. **M1-02** remains TODO pending review and migration verification. The proposed HTTP contract still returns timestamps in seconds.
 
 ## Blocked
 

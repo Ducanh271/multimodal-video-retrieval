@@ -1,16 +1,16 @@
 # Database Schema
 
-The five decisions in [ADR-008](../DECISIONS.md#adr-008--frame-identity-and-media-timestamps) are **approved**. The remaining physical details below are a **proposed** implementation baseline, including same-video constraints and indexes under [ADR-009](../DECISIONS.md#adr-009--same-video-relational-integrity), and indexing under [ADR-010](../DECISIONS.md#adr-010--indexing-retries-and-versioned-configuration). The recording-time fields remain proposed under [ADR-007](../DECISIONS.md#adr-007--real-world-recording-time).
+Migration 0001 defines the approved MVP schema in `public`. The recording-time fields are accepted under [ADR-007](../DECISIONS.md#adr-007--real-world-recording-time), frame identity and offsets under [ADR-008](../DECISIONS.md#adr-008--frame-identity-and-media-timestamps), and the MVP frame-to-segment rule under [ADR-009](../DECISIONS.md#adr-009--same-video-relational-integrity). Future-phase constraints and [ADR-010](../DECISIONS.md#adr-010--indexing-retries-and-versioned-configuration) remain proposed.
 
 ## Storage and MVP scope
 
 PostgreSQL stores metadata and relationships. Qdrant stores embeddings, with `frames.id` as the UUID point ID in each collection. Each collection holds embeddings for one model and version. Original videos and preview images stay on the local filesystem, referenced by `videos.storage_path` and `frames.image_path`. MinIO remains outside the MVP.
 
-The MVP uses `videos` and `frames` for indexing and search. The schema retains `segments` for optional grouping, and frame indexing can proceed without creating segments. `object_instances`, `object_observations`, `events`, and `relationships` are future-phase tables.
+Migration 0001 creates `public.videos`, `public.segments`, and `public.frames`. A frame can exist without a segment. `object_instances`, `object_observations`, `events`, and `relationships` are future-phase tables. The separate `public.schema_migrations` table records applied versions and stays in place during rollback.
 
 ## Entity relationship diagram
 
-The diagram includes proposed columns and links. The [constraint list](#constraints-and-indexes) specifies composite keys and null behavior.
+The diagram includes the three MVP business tables and four future-phase tables. The [constraint list](#constraints-and-indexes) distinguishes the implemented keys from the future proposals.
 
 ```mermaid
 erDiagram
@@ -27,7 +27,7 @@ erDiagram
     VIDEOS {
         uuid id PK
         text filename
-        double_precision duration
+        double_precision duration "seconds"
         double_precision fps
         text resolution
         text storage_path
@@ -40,15 +40,15 @@ erDiagram
     SEGMENTS {
         uuid id PK
         uuid video_id FK
-        bigint start_time_ms
-        bigint end_time_ms
+        bigint start_time_ms "milliseconds"
+        bigint end_time_ms "milliseconds"
         text segment_type
     }
     FRAMES {
         uuid id PK
         uuid video_id FK
-        uuid segment_id FK
-        bigint timestamp_ms
+        uuid segment_id FK "nullable"
+        bigint timestamp_ms "milliseconds"
         text image_path
         text sampling_method
         text sampling_version
@@ -91,11 +91,11 @@ erDiagram
 
 ## PostgreSQL columns
 
-Each table has an `id UUID PRIMARY KEY`, which is non-null. Other columns are listed below. Types and nullability in these tables are proposed unless covered by ADR-008. No database-generated defaults are specified.
+Each business table has an `id UUID PRIMARY KEY`, which is non-null. The first three tables document migration 0001. The remaining four tables show the proposed future design. Migration 0001 specifies no database-generated defaults for its business columns.
 
 ### videos
 
-The video row can exist before metadata extraction, so probe outputs such as duration, FPS, and resolution are nullable in this proposal.
+The video row can exist before metadata extraction, so duration, FPS, and resolution are nullable.
 
 | Field | PostgreSQL type | Nullable | Meaning |
 | --- | --- | --- | --- |
@@ -104,7 +104,7 @@ The video row can exist before metadata extraction, so probe outputs such as dur
 | `fps` | DOUBLE PRECISION | Yes | Frame rate when available. |
 | `resolution` | TEXT | Yes | Frame dimensions as reported by the metadata extractor. |
 | `storage_path` | TEXT | No | Filesystem reference to the original. |
-| `status` | TEXT | No | Indexing state. See [indexing and retries](#indexing-and-retries-proposed). |
+| `status` | TEXT | No | Indexing state. Migration 0001 leaves the allowed values unrestricted. |
 | `recorded_at` | TIMESTAMPTZ | Yes | Real-world recording start, if known. |
 | `recorded_at_source` | TEXT | Yes | Source of the recording-time metadata. |
 | `recorded_at_confidence` | NUMERIC | Yes | Assessed confidence from 0 to 1 inclusive. NULL means unknown or unassessed. |
@@ -172,13 +172,20 @@ The video row can exist before metadata extraction, so probe outputs such as dur
 
 **Approved frame uniqueness** — `UNIQUE (video_id, timestamp_ms, sampling_method, sampling_version)`. A retry with the same sample identity resolves to the existing frame UUID. A different sampling method or version can have its own frame at the same offset.
 
-**Proposed foreign keys**
+**Migration 0001 foreign keys**
 
 | Child column(s) | Referenced key |
 | --- | --- |
 | `segments(video_id)` | `videos(id)` |
 | `frames(video_id)` | `videos(id)` |
 | `frames(segment_id, video_id)` | `segments(id, video_id)` |
+
+All three use `ON DELETE NO ACTION` and `ON UPDATE NO ACTION`. The composite segment FK targets `segments UNIQUE (id, video_id)` and uses `MATCH SIMPLE`. When `segment_id` is NULL, the independent frame-to-video FK still applies. When it is supplied, the segment must share the frame's video.
+
+**Future-phase foreign keys (PROPOSED)**
+
+| Child column(s) | Referenced key |
+| --- | --- |
 | `object_instances(video_id)` | `videos(id)` |
 | `object_observations(frame_id, video_id)` | `frames(id, video_id)` |
 | `object_observations(instance_id, video_id)` | `object_instances(id, video_id)` |
@@ -186,16 +193,14 @@ The video row can exist before metadata extraction, so probe outputs such as dur
 | `relationships(source_instance_id, video_id)` | `object_instances(id, video_id)` |
 | `relationships(target_instance_id, video_id)` | `object_instances(id, video_id)` |
 
-Add `UNIQUE (id, video_id)` to `segments`, `frames`, and `object_instances` as targets for the composite keys. Use `MATCH SIMPLE` for the frame-to-segment key. When `segment_id` is NULL, the independent frame-to-video FK still applies. When it is supplied, the composite key requires the segment to share the frame's video. Both observation references and both relationship references share the child row's non-null `video_id`, which rejects cross-video pairs. Proposed FK actions are `NO ACTION` on update and delete.
+The proposed future composite FKs would require `UNIQUE (id, video_id)` on `frames` and `object_instances` as referenced keys. Both observation references and both relationship references would share the child row's non-null `video_id`.
 
-**Proposed checks** — `timestamp_ms >= 0` for frames. Each interval satisfies `start_time_ms >= 0 AND end_time_ms >= start_time_ms`. Recording-time confidence is NULL or between 0 and 1 inclusive. The allowed video status values are listed below.
+**Migration 0001 checks** — `frames.timestamp_ms >= 0`. Segment intervals satisfy `start_time_ms >= 0 AND end_time_ms >= start_time_ms`. Recording-time confidence is NULL or between 0 and 1 inclusive.
 
-**Proposed secondary indexes** — Nonunique B-tree indexes. The frame uniqueness index already covers lookups starting with `frames.video_id` and can also serve timestamp-range queries within a video.
+**Secondary indexes** — Migration 0001 adds nonunique B-tree indexes on `segments(video_id, start_time_ms)` and `frames(segment_id, video_id)`. The frame uniqueness index also supports timestamp-range queries within a video. The remaining indexes are proposed for future migrations.
 
 | Table | Index columns |
 | --- | --- |
-| `segments` | `(video_id, start_time_ms)` |
-| `frames` | `(segment_id, video_id)` |
 | `object_instances` | `(video_id, start_time_ms)` |
 | `object_observations` | `(frame_id, video_id)`, `(instance_id, video_id)` |
 | `events` | `(instance_id, start_time_ms)` |
@@ -203,13 +208,15 @@ Add `UNIQUE (id, video_id)` to `segments`, `frames`, and `object_instances` as t
 
 ## Timestamp semantics
 
-- **Database offsets** — `frames.timestamp_ms` and all interval endpoints are `BIGINT` milliseconds from the start of the source video. Rounding higher-precision decoder timestamps remains open and affects frame identity on retries. `videos.duration` measures elapsed length in seconds.
+- **Database offsets** — `frames.timestamp_ms`, `segments.start_time_ms`, and `segments.end_time_ms` are `BIGINT` milliseconds from the start of the source video. Future interval endpoints use the same unit. Rounding higher-precision decoder timestamps remains open and affects frame identity on retries. `videos.duration` is nullable `DOUBLE PRECISION` measured in seconds.
 - **HTTP offset** — The existing proposed HTTP contract still returns numeric `timestamp_seconds`. Convert the stored offset at the API boundary by dividing by 1,000. A stored offset of `12500` becomes `12.5` in JSON. See [ADR-006](../DECISIONS.md#adr-006--mvp-http-contract).
 - **Real-world times** — `recorded_at` is the recording start when known. `uploaded_at` is system receipt and must never substitute for it. Assign confidence only when it has a basis.
 
 Suggested `recorded_at_source` strings are `camera_metadata`, `container_metadata`, `user_provided`, `inferred`, and `unknown`. The field is nullable and the source enum remains proposed.
 
 ## Indexing and retries (PROPOSED)
+
+The values below are a proposed lifecycle. Migration 0001 stores `videos.status` as `TEXT NOT NULL`.
 
 | `videos.status` | Meaning |
 | --- | --- |
@@ -229,4 +236,5 @@ Suggested `recorded_at_source` strings are `camera_metadata`, `container_metadat
 1. Which deterministic rule should convert decoder timestamps with sub-millisecond precision to integer milliseconds?
 2. How should the monolith confirm that an interrupted `indexing` attempt is inactive before allowing a retry?
 3. How should the active collection and sampling profile be switched, and how should readers distinguish video readiness for the newly selected configuration from readiness for the previous one?
-4. Should the proposed FK delete behavior, nullable probe fields, and interval bounds be retained for the first migration? Recording-time provenance and source values still await separate approval under ADR-007.
+4. Which source values and provenance rules should recording-time metadata use beyond the fields and range check accepted in ADR-007?
+5. Should the proposed same-video constraints for observations and relationships be adopted in a future migration?
