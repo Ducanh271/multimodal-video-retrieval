@@ -33,6 +33,11 @@ Entries are ordered from earliest to latest.
 - Recorded the approved nullable segment reference, frame UUID as the Qdrant point ID, millisecond media offsets, frame uniqueness, and one embedding model/version per collection in ADR-008.
 - Documented PostgreSQL columns and indexes and proposed same-video foreign keys, indexing retries, and versioned configuration in ADR-009 and ADR-010. The proposed HTTP response still uses seconds. M1-01 and M1-02 remain open.
 
+## 2026-12-23 — MP4 video upload
+
+- Implemented MP4 upload with a configurable 100 MiB default limit, FFprobe validation, UUID-based local storage, and a separate PostgreSQL metadata writer.
+- Verified upload, validation, and file cleanup with database doubles. An uncertain commit triggers a UUID lookup and keeps the original for reconciliation if the result remains unknown.
+
 ## 2026-12-23 — MVP database migration 0001
 
 - Added transactional up/down scripts for videos, segments, and frames. Rollback preserves the migration ledger.
@@ -41,3 +46,7 @@ Entries are ordered from earliest to latest.
 ## 2026-12-23 — PostgreSQL migration verification
 
 - Verified migration 0001 up → down → up on `video_retrieval_migration_test`. Catalog, data integrity, version guards, search path, and ledger preservation checks passed. Rolled back test records and confirmed the final version is 1 with empty business tables. Completed M1-02.
+
+## 2026-12-23 — PostgreSQL upload verification
+
+- Verified successful upload, invalid and malformed input, size limits, rejected writes, and commit reconciliation on `video_retrieval_migration_test`. Fixed cleanup after PostgreSQL explicitly rejects a commit with SQLSTATE `40001`. All 16 unit tests passed. A separate live PostgreSQL run passed 10 integration scenarios, including cleanup. The integration runner was used outside the repository. Completed M1-03.

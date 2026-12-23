@@ -2,7 +2,7 @@
 
 - **Last updated** — 2026-12-23
 - **Current milestone** — M0 · Project Foundation
-- **Overall status** — Foundation code and configuration verified in process. Runtime checks are blocked in the current environment. Video upload, indexing, and retrieval are pending.
+- **Overall status** — Foundation code and configuration verified in process. MP4 upload passed PostgreSQL integration tests over TCP. Indexing and retrieval are pending.
 
 ## Completed
 
@@ -10,6 +10,7 @@
 - **M0-03** — Compose configuration validated and listed PostgreSQL and Qdrant.
 - **M0-04** — Established task tracking, decision records, and the changelog.
 - **M1-02** — Verified migration 0001 up → down → up, schema and integrity checks, version guards, ledger preservation, and the application role's search path on `video_retrieval_migration_test`. The test database is at version 1 with empty business tables.
+- **M1-03** — Verified committed upload metadata, the saved original, rejected requests, database failure cleanup, and UUID reconciliation after commit errors on `video_retrieval_migration_test`. All 16 unit tests passed. A separate live PostgreSQL run passed 10 integration scenarios, including removal of the test rows and files.
 
 ## Current Work
 
@@ -19,7 +20,6 @@
 
 - **M0-06** — PostgreSQL and Qdrant readiness remain unverified because Docker daemon socket access is denied.
 - **M0-07** — The live HTTP smoke test remains unverified because the environment blocks local socket creation.
-- **M1-03** — Member 1's upload and validation task is waiting on **M1-01**.
 
 ## Next Recommended Task
 

@@ -1,6 +1,6 @@
 # Natural Language Video Retrieval
 
-The goal is to find relevant moments in videos using queries such as “Find a person wearing a red shirt near a motorcycle.” The MVP will return a video UUID, a timestamp in seconds, and a preview frame for each match. This foundation provides the FastAPI entry point, an API liveness check, and local PostgreSQL and Qdrant configuration. Upload, indexing, and search are planned.
+The goal is to find relevant moments in videos using queries such as “Find a person wearing a red shirt near a motorcycle.” The MVP will return a video UUID, a timestamp in seconds, and a preview frame for each match. The application provides a liveness check and an MP4 upload endpoint verified with live PostgreSQL. Indexing and search are planned.
 
 ## Architecture
 
@@ -89,7 +89,7 @@ compose.yaml                PostgreSQL and Qdrant
 
 ## Development on Fedora
 
-Use Python 3.12 or newer with `venv` and `pip`. The commands below use Fedora's default `python3`. Use an explicit interpreter if your default is older. Docker with the Compose plugin is needed for the optional databases. FFmpeg, OpenCV, OpenCLIP, and database clients can be added when their features land.
+Use Python 3.12 or newer with `venv` and `pip`. The commands below use Fedora's default `python3`. Use an explicit interpreter if your default is older. Docker with the Compose plugin is needed for the optional databases. Upload validation requires `ffprobe` on PATH. The upload tests use `ffmpeg` to generate small video fixtures and use test doubles for PostgreSQL. OpenCV and OpenCLIP can be added when their features land.
 
 ```bash
 python3 -m venv .venv
@@ -100,6 +100,18 @@ python -m uvicorn video_retrieval.main:app --reload
 ```
 
 In another terminal, run `curl --fail http://127.0.0.1:8000/health`. Expect `{"status":"ok"}`. The endpoint checks API liveness and requires no databases or model files. Uvicorn provides access and error logs. Set `UVICORN_LOG_LEVEL` in the shell to change verbosity. Interactive API docs are at `http://127.0.0.1:8000/docs`.
+
+### Run video uploads locally
+
+Upload uses a PostgreSQL database with migration 0001 applied. Export the `POSTGRES_*` settings from `.env.example` in the Uvicorn process environment and supply your local password. The Compose setup starts PostgreSQL. Use the migration instructions below to provision a separate test database.
+
+- `VIDEO_STORAGE_DIR` defaults to `data/videos`. Originals are saved under `<video_id>.mp4`, and the database stores that path relative to the configured directory.
+- `VIDEO_UPLOAD_MAX_BYTES` defaults to `104857600` (100 MiB). Upload accepts only MP4 and checks the actual container and a bounded initial frame sample with `ffprobe`.
+- If a PostgreSQL commit is uncertain, the application checks for the video UUID. If it still cannot confirm the outcome, it keeps the original and logs the UUID for reconciliation. Use that UUID to compare the original with the PostgreSQL record once the database is available.
+
+```bash
+curl --fail-with-body -F 'file=@example.mp4' http://127.0.0.1:8000/videos
+```
 
 ## Local databases
 

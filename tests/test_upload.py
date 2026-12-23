@@ -1,0 +1,242 @@
+import os
+import subprocess
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import Mock, patch
+from uuid import UUID, uuid4
+
+from httpx import ASGITransport, AsyncClient, Response
+from psycopg.errors import SerializationFailure
+
+from video_retrieval.main import app
+from video_retrieval.uploads import get_video_repository
+from video_retrieval.video_repository import (
+    CommitUncertain,
+    PostgresVideoRepository,
+    VideoMetadata,
+)
+
+
+class UploadTests(IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        fixtures = cls.enterClassContext(TemporaryDirectory())
+        cls.mp4 = cls.make_video(Path(fixtures) / "sample.mp4")
+        cls.mov = cls.make_video(Path(fixtures) / "sample.mov")
+        audio_path = Path(fixtures) / "audio.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+                "-i", "anullsrc", "-t", "0.2", "-c:a", "aac", str(audio_path),
+            ],
+            check=True,
+            timeout=10,
+        )
+        cls.audio_mp4 = audio_path.read_bytes()
+
+    @staticmethod
+    def make_video(path: Path) -> bytes:
+        subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+                "-i", "color=size=16x16:rate=5", "-t", "1", "-c:v", "mpeg4", str(path),
+            ],
+            check=True,
+            timeout=10,
+        )
+        return path.read_bytes()
+
+    async def asyncSetUp(self) -> None:
+        self.root = Path(self.enterContext(TemporaryDirectory())) / "originals"
+        self.enterContext(patch.dict(os.environ, {
+            "VIDEO_STORAGE_DIR": str(self.root),
+            "VIDEO_UPLOAD_MAX_BYTES": str(len(self.mp4)),
+        }))
+        self.repository = Mock(spec=PostgresVideoRepository)
+
+        async def repository_override() -> PostgresVideoRepository:
+            return self.repository
+
+        self.enterContext(patch.dict(
+            app.dependency_overrides, {get_video_repository: repository_override}
+        ))
+        self.client = await self.enterAsyncContext(AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ))
+
+    async def post_video(self, content: bytes, filename: str = "sample.mp4") -> Response:
+        return await self.client.post(
+            "/videos", files={"file": (filename, content, "application/octet-stream")}
+        )
+
+    def assert_error(self, response: Response, status: int, code: str) -> None:
+        self.assertEqual(response.status_code, status)
+        error = response.json()["error"]
+        self.assertEqual(set(error), {"code", "message"})
+        self.assertEqual(error["code"], code)
+        self.assertTrue(error["message"])
+
+    def assert_no_files(self) -> None:
+        self.assertEqual(list(self.root.glob("*")), [])
+
+    async def test_stores_exact_mp4_at_limit_regardless_of_client_name_or_mime(self) -> None:
+        response = await self.post_video(self.mp4, "../../outside.txt")
+        self.assertEqual(response.status_code, 201)
+        video_id = UUID(response.json()["video_id"])
+        filename = f"{video_id}.mp4"
+        self.assertEqual(list(self.root.iterdir()), [self.root / filename])
+        self.assertEqual((self.root / filename).read_bytes(), self.mp4)
+        self.repository.save.assert_called_once()
+        stored = self.repository.save.call_args.args[0]
+        self.assertEqual(stored.id, video_id)
+        self.assertEqual(stored.filename, "outside.txt")
+        self.assertEqual(stored.storage_path, filename)
+        self.assertIsNotNone(stored.uploaded_at.utcoffset())
+
+    async def test_rejects_empty_oversized_invalid_and_non_mp4_files(self) -> None:
+        cases = {
+            "empty": (b"", len(self.mp4)),
+            "oversized": (self.mp4 + b"x", len(self.mp4)),
+            "invalid": (b"not a video", len(self.mp4)),
+            "mov": (self.mov, len(self.mov)),
+            "audio-only": (self.audio_mp4, len(self.audio_mp4)),
+        }
+        for name, (content, limit) in cases.items():
+            with self.subTest(case=name):
+                with patch.dict(os.environ, {"VIDEO_UPLOAD_MAX_BYTES": str(limit)}):
+                    response = await self.post_video(content)
+                self.assert_error(response, 422, "validation_error")
+                self.assert_no_files()
+        self.repository.save.assert_not_called()
+
+    async def test_rejects_duplicate_and_unexpected_fields(self) -> None:
+        for parts in (
+            [("file", ("a.mp4", self.mp4)), ("file", ("b.mp4", self.mp4))],
+            [("other", ("a.mp4", self.mp4))],
+            [("file", ("a.mp4", self.mp4)), ("extra", (None, "value"))],
+        ):
+            with self.subTest(fields=[name for name, _ in parts]):
+                response = await self.client.post("/videos", files=parts)
+                self.assert_error(response, 422, "validation_error")
+                self.assert_no_files()
+        self.repository.save.assert_not_called()
+
+    async def test_reports_wrong_content_type_and_malformed_multipart(self) -> None:
+        response = await self.client.post("/videos", json={})
+        self.assert_error(response, 415, "unsupported_media_type")
+        for body in (
+            b"unfinished",
+            b"--upload\r\nContent-Disposition: form-data",
+            b'--upload\r\nContent-Disposition: form-data; name="file"; filename="a.mp4"\r\n\r\n'
+            + self.mp4,
+        ):
+            response = await self.client.post(
+                "/videos", content=body,
+                headers={"Content-Type": "multipart/form-data; boundary=upload"},
+            )
+            self.assert_error(response, 400, "malformed_request")
+        self.assert_no_files()
+        self.repository.save.assert_not_called()
+
+    async def test_enforces_limit_during_streaming_without_content_length(self) -> None:
+        async def chunks() -> AsyncIterator[bytes]:
+            yield b'--upload\r\nContent-Disposition: form-data; name="file"; filename="a.mp4"\r\n\r\n'
+            yield self.mp4
+            yield b"x"
+            yield b"\r\n--upload--\r\n"
+
+        response = await self.client.post(
+            "/videos", content=chunks(),
+            headers={"Content-Type": "multipart/form-data; boundary=upload"},
+        )
+        self.assert_error(response, 422, "validation_error")
+        self.assert_no_files()
+        self.repository.save.assert_not_called()
+
+    async def test_storage_failure_does_not_insert_and_removes_staging_file(self) -> None:
+        with patch("video_retrieval.uploads.os.link", side_effect=OSError("disk full")):
+            response = await self.post_video(self.mp4)
+        self.assert_error(response, 500, "internal_error")
+        self.repository.save.assert_not_called()
+        self.assert_no_files()
+
+    async def test_definite_database_failure_removes_original_and_staging_file(self) -> None:
+        self.repository.save.side_effect = RuntimeError("insert failed")
+        response = await self.post_video(self.mp4)
+        self.assert_error(response, 500, "internal_error")
+        self.repository.exists.assert_not_called()
+        self.assert_no_files()
+
+    async def test_uncertain_commit_returns_success_when_uuid_is_found(self) -> None:
+        self.repository.save.side_effect = CommitUncertain()
+        self.repository.exists.return_value = True
+        response = await self.post_video(self.mp4)
+        self.assertEqual(response.status_code, 201)
+        video_id = UUID(response.json()["video_id"])
+        self.repository.exists.assert_called_once_with(video_id)
+        self.assertEqual(list(self.root.iterdir()), [self.root / f"{video_id}.mp4"])
+
+    async def test_unconfirmed_commit_preserves_original_for_reconciliation(self) -> None:
+        self.repository.save.side_effect = CommitUncertain()
+        for lookup_error in (None, OSError("PostgreSQL unreachable")):
+            with self.subTest(lookup_error=lookup_error):
+                self.repository.exists.reset_mock()
+                self.repository.exists.return_value = False
+                self.repository.exists.side_effect = lookup_error
+                response = await self.post_video(self.mp4)
+                self.assert_error(response, 500, "internal_error")
+                stored = self.repository.save.call_args.args[0]
+                self.repository.exists.assert_called_once_with(stored.id)
+                original = self.root / stored.storage_path
+                self.assertEqual(list(self.root.iterdir()), [original])
+                self.assertEqual(original.read_bytes(), self.mp4)
+                original.unlink()
+
+
+class PostgresVideoRepositoryTests(TestCase):
+    def setUp(self) -> None:
+        self.repository = PostgresVideoRepository()
+        self.connection = self.enterContext(patch.object(self.repository, "_connect")).return_value
+        video_id = uuid4()
+        self.video = VideoMetadata(video_id, "clip.mp4", f"{video_id}.mp4", datetime.now(UTC))
+
+    def test_save_inserts_documented_columns_and_commits(self) -> None:
+        self.repository.save(self.video)
+        query, params = self.connection.execute.call_args.args
+        self.assertIn("(id, filename, storage_path, status, uploaded_at)", query)
+        self.assertEqual(params, (
+            self.video.id, self.video.filename, self.video.storage_path,
+            "uploaded", self.video.uploaded_at,
+        ))
+        self.connection.commit.assert_called_once()
+        self.connection.close.assert_called_once()
+
+    def test_definite_insert_failure_closes_without_commit(self) -> None:
+        self.connection.execute.side_effect = RuntimeError("insert failed")
+        with self.assertRaisesRegex(RuntimeError, "insert failed"):
+            self.repository.save(self.video)
+        self.connection.commit.assert_not_called()
+        self.connection.close.assert_called_once()
+
+    def test_commit_error_is_uncertain_and_closes_connection(self) -> None:
+        self.connection.commit.side_effect = OSError("connection lost")
+        with self.assertRaises(CommitUncertain):
+            self.repository.save(self.video)
+        self.connection.close.assert_called_once()
+
+    def test_commit_serialization_failure_confirms_rollback(self) -> None:
+        self.connection.commit.side_effect = SerializationFailure("serialization failure")
+        with self.assertRaises(SerializationFailure):
+            self.repository.save(self.video)
+        self.connection.close.assert_called_once()
+
+    def test_exists_queries_by_uuid(self) -> None:
+        for result in (None, (1,)):
+            self.connection.execute.return_value.fetchone.return_value = result
+            self.assertEqual(self.repository.exists(self.video.id), result is not None)
+            self.connection.execute.assert_called_with(
+                "SELECT 1 FROM videos WHERE id = %s", (self.video.id,)
+            )

@@ -18,12 +18,14 @@ M0–M4 are the MVP milestones. Dependencies indicate which tasks must finish be
 | --- | --- | --- | --- | --- | --- |
 | M1-01 | Define the MVP API and data contracts | Shared | IN PROGRESS | M0-04 | Document upload and search interfaces, UUIDs, timestamps in seconds, preview references, and expected error responses. |
 | M1-02 | Define the database schema and migration path | Shared | DONE | M0-06, M1-01 | On an empty PostgreSQL test database, verify up → down → up, the catalog and integrity checks for the three MVP tables, duplicate sample rejection, version guards, and the application role's search path. Verify that down preserves the migration ledger. |
-| M1-03 | Implement upload and validation | Member 1 | TODO | M1-01 | A valid fixture is saved as the original under a UUID. Invalid inputs fail with a documented response and leave no partial file. |
+| M1-03 | Implement upload and validation | Member 1 | DONE | M1-01 | A valid MP4 returns 201 with its UUID after file storage and metadata commit. Invalid uploads and definite database failures leave no file or row. Uncertain commits are reconciled by UUID. Unit and live PostgreSQL tests pass. |
 | M1-04 | Extract and persist video metadata | Member 1 | TODO | M1-02, M1-03 | FFprobe extracts duration and dimensions from a known fixture. PostgreSQL stores them against the video UUID, and probe failures have a tested error path. |
 
 **M1-01 progress** — The [README HTTP contract](README.md#mvp-http-contract-proposed) covers upload, search, preview access, and errors. [ADR-006](DECISIONS.md#adr-006--mvp-http-contract) records the proposal. M1-01 is awaiting approval, and M1-03 is waiting on M1-01.
 
 **M1-02 complete** — Verified migration 0001 up → down → up on `video_retrieval_migration_test` as the application role. The [MVP schema](docs/database-schema.md), integrity checks, version guards, search path, and ledger preservation passed. Test records were rolled back. The test database is at version 1 with empty business tables.
+
+**M1-03 complete** — Verified MP4 upload over the in-process HTTP interface using PostgreSQL over TCP on `video_retrieval_migration_test`. Successful upload, input rejection, database failure, and commit reconciliation passed. All 16 unit tests passed. A separate live PostgreSQL run passed 10 integration scenarios, including cleanup. Test rows and files were removed.
 
 ## M2 — Frame Processing and Visual Indexing
 
