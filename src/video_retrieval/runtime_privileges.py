@@ -23,6 +23,10 @@ EXPECTED_PRIVILEGES = {
     ("table", "public.videos", "SELECT"),
     ("table", "public.videos", "INSERT"),
     ("table", "public.schema_migrations", "SELECT"),
+    ("column", "public.videos.duration", "UPDATE"),
+    ("column", "public.videos.resolution", "UPDATE"),
+    ("column", "public.videos.fps", "UPDATE"),
+    ("column", "public.videos.status", "UPDATE"),
 }
 
 # The has_* functions include PUBLIC and inherited grants. Built-in catalog

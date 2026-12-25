@@ -7,19 +7,26 @@ from video_retrieval.runtime_privileges import EFFECTIVE_PRIVILEGES
 
 
 class RuntimePrivilegeTests(TestCase):
-    def runtime_connection(self, *extra: tuple[str, str, str]) -> Mock:
+    def runtime_connection(
+        self, *extra: tuple[str, str, str], missing: tuple[str, str, str] | None = None
+    ) -> Mock:
         database, role, privileges = Mock(), Mock(), Mock()
         database.fetchone.return_value = ("video_retrieval_dev",)
         role.fetchone.return_value = ("video_retrieval_dev_app",)
         # PostgreSQL's has_* functions report effective rows regardless of grant source.
-        privileges.fetchall.return_value = [
+        expected = [
             ("database", "video_retrieval_dev", "CONNECT"),
             ("schema", "public", "USAGE"),
             ("table", "public.videos", "SELECT"),
             ("table", "public.videos", "INSERT"),
             ("table", "public.schema_migrations", "SELECT"),
+            ("column", "public.videos.duration", "UPDATE"),
+            ("column", "public.videos.resolution", "UPDATE"),
+            ("column", "public.videos.fps", "UPDATE"),
+            ("column", "public.videos.status", "UPDATE"),
             *extra,
         ]
+        privileges.fetchall.return_value = [grant for grant in expected if grant != missing]
         connection = Mock()
         connection.execute.side_effect = [database, role, privileges]
         return connection
@@ -53,8 +60,16 @@ class RuntimePrivilegeTests(TestCase):
     def test_rejects_access_to_an_unapproved_table(self) -> None:
         self.assert_privilege_rejected("table", "custom.extra_table", "SELECT")
 
-    def test_rejects_column_only_update(self) -> None:
+    def test_rejects_unapproved_column_update(self) -> None:
         self.assert_privilege_rejected("column", "public.videos.filename", "UPDATE")
+
+    def test_rejects_missing_metadata_column_update(self) -> None:
+        connection = self.runtime_connection(missing=("column", "public.videos.duration", "UPDATE"))
+        with self.assertRaisesRegex(DatabaseTargetError, "missing UPDATE on column public.videos.duration"):
+            check_runtime(connection)
+
+    def test_rejects_metadata_update_with_grant_option(self) -> None:
+        self.assert_privilege_rejected("column", "public.videos.duration", "UPDATE WITH GRANT OPTION")
 
     def test_rejects_sequence_usage(self) -> None:
         self.assert_privilege_rejected("sequence", "public.new_ids", "USAGE")

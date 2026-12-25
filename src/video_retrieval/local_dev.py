@@ -117,6 +117,9 @@ def provision_runtime(connection: psycopg.Connection, runtime_password: str) -> 
     connection.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
     connection.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
     connection.execute(sql.SQL("GRANT SELECT, INSERT ON public.videos TO {}").format(role))
+    connection.execute(sql.SQL(
+        "GRANT UPDATE (duration, resolution, fps, status) ON public.videos TO {}"
+    ).format(role))
     connection.execute(sql.SQL("GRANT SELECT ON public.schema_migrations TO {}").format(role))
     # Verify the new role's effective privileges before committing its setup.
     connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))

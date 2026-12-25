@@ -89,3 +89,9 @@ These records reflect the [README](README.md) and explicit project requirements.
 - **Decision** — Run local development in a separate Compose project with its own PostgreSQL service, volume, loopback port, and credentials. Reserve the development bootstrap role for setup and schema changes. Give the runtime role only the database, schema, and table privileges used by upload and local inspection.
 - **Reason** — The existing instance grants database access to PUBLIC. A separate instance gives development an independent access boundary and keeps its setup separate from the existing databases and volume.
 - **Consequences** — The development Make targets manage the separate instance. The existing instance continues to host the integration database with its existing configuration.
+
+## ADR-012 — Post-upload video metadata
+
+- **Status** — ACCEPTED
+- **Decision** — After confirming the UUID row and stored original, run a metadata-only FFprobe pass in the upload worker. Persist validated duration, resolution, and FPS atomically with `metadata_ready`. Use `metadata_failed` only when recording a probe failure. Inspect the persisted status by UUID after an uncertain metadata commit.
+- **Consequences** — The upload response still confirms storage with `201` and the UUID. Metadata processing adds request latency. A post-upload failure preserves the original, and the application leaves an unresolved metadata write for manual reconciliation. The development runtime role gets column-level UPDATE on just `duration`, `resolution`, `fps`, and `status`. The schema remains at migration 0001.

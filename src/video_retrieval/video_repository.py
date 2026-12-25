@@ -1,6 +1,7 @@
 """PostgreSQL persistence for uploaded videos."""
 
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from os import environ
@@ -17,6 +18,7 @@ from .database_safety import (
     require_database,
     require_role,
 )
+from .video_probe import ProbedMetadata
 
 if TYPE_CHECKING:
     from psycopg import Connection
@@ -31,13 +33,19 @@ class VideoMetadata:
 
 
 class CommitUncertain(RuntimeError):
-    """The insert was sent, but its commit could not be confirmed."""
+    """The write was sent, but its commit could not be confirmed."""
 
 
 class VideoRepository(Protocol):
     def save(self, video: VideoMetadata) -> None: ...
 
     def exists(self, video_id: UUID) -> bool: ...
+
+    def save_metadata(self, video_id: UUID, metadata: ProbedMetadata) -> bool: ...
+
+    def mark_metadata_failed(self, video_id: UUID) -> bool: ...
+
+    def status(self, video_id: UUID) -> str | None: ...
 
 
 class PostgresVideoRepository:
@@ -74,24 +82,61 @@ class PostgresVideoRepository:
             raise
         return connection
 
-    def save(self, video: VideoMetadata) -> None:
+    @contextmanager
+    def _write_transaction(self) -> Iterator["Connection"]:
         commit_started = False
         try:
             with closing(self._connect()) as connection:
-                connection.execute(
-                    """
-                    INSERT INTO videos (id, filename, storage_path, status, uploaded_at)
-                    VALUES (%s, %s, %s, %s, %s)
-                    """,
-                    (video.id, video.filename, video.storage_path, "uploaded", video.uploaded_at),
-                )
+                yield connection
                 commit_started = True
                 connection.commit()
         except Exception as error:
-            # PostgreSQL's serialization failure confirms that the transaction rolled back.
-            if commit_started and getattr(error, "sqlstate", None) != "40001":
-                raise CommitUncertain("Could not confirm video insert") from error
+            sqlstate = getattr(error, "sqlstate", None) or ""
+            # Constraint violations, serialization failures and deadlocks abort the transaction.
+            rolled_back = sqlstate.startswith("23") or sqlstate in {"40001", "40P01"}
+            if commit_started and not rolled_back:
+                raise CommitUncertain("Could not confirm video write") from error
             raise
+
+    def save(self, video: VideoMetadata) -> None:
+        with self._write_transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO videos (id, filename, storage_path, status, uploaded_at)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (video.id, video.filename, video.storage_path, "uploaded", video.uploaded_at),
+            )
+
+    def save_metadata(self, video_id: UUID, metadata: ProbedMetadata) -> bool:
+        with self._write_transaction() as connection:
+            result = connection.execute(
+                """
+                UPDATE public.videos
+                SET duration = %s, resolution = %s, fps = %s, status = 'metadata_ready'
+                WHERE id = %s AND status IN ('uploaded', 'metadata_failed')
+                """,
+                (metadata.duration, metadata.resolution, metadata.fps, video_id),
+            )
+            return result.rowcount == 1
+
+    def mark_metadata_failed(self, video_id: UUID) -> bool:
+        with self._write_transaction() as connection:
+            result = connection.execute(
+                """
+                UPDATE public.videos SET status = 'metadata_failed'
+                WHERE id = %s AND status = 'uploaded'
+                """,
+                (video_id,),
+            )
+            return result.rowcount == 1
+
+    def status(self, video_id: UUID) -> str | None:
+        with closing(self._connect()) as connection:
+            result = connection.execute(
+                "SELECT status FROM public.videos WHERE id = %s", (video_id,)
+            ).fetchone()
+        return result[0] if result is not None else None
 
     def exists(self, video_id: UUID) -> bool:
         with closing(self._connect()) as connection:

@@ -33,6 +33,8 @@ The HTTP details below are pending approval under [ADR-006](DECISIONS.md#adr-006
 
 A malformed multipart body returns `400`, an unsupported request content type returns `415`, and a missing or repeated `file` part or a file that fails video validation returns `422`.
 
+After confirming the upload row, the API probes the saved original before responding. A metadata probe or database update failure still returns `201` with the same response shape and preserves the original.
+
 #### Search videos
 
 `POST /search` takes `application/json` with one required string field, `query`. A query that is empty after whitespace normalization returns `422`.
@@ -89,7 +91,7 @@ compose.yaml                PostgreSQL and Qdrant
 
 ## Development on Fedora
 
-Use Python 3.12 or newer with `venv` and `pip`. The commands below use Fedora's default `python3`. Use an explicit interpreter if your default is older. Docker with the Compose plugin is needed for the optional databases. Upload validation requires `ffprobe` on PATH. The upload tests use `ffmpeg` to generate small video fixtures and use test doubles for PostgreSQL. OpenCV and OpenCLIP can be added when their features land.
+Use Python 3.12 or newer with `venv` and `pip`. The commands below use Fedora's default `python3`. Use an explicit interpreter if your default is older. Docker with the Compose plugin is needed for the optional databases. Upload validation and metadata extraction require `ffprobe` on PATH. The upload tests use `ffmpeg` to generate small video fixtures and use test doubles for PostgreSQL. OpenCV and OpenCLIP can be added when their features land.
 
 Clone the repository and run the following from its root. On first setup, copy `.env.dev.example` to `.env.dev`, restrict access to the file, and set two new, distinct passwords. Docker Compose reads this file for the separate development project. The existing `.env` continues to configure the original PostgreSQL and Qdrant services.
 
@@ -105,7 +107,23 @@ make dev
 
 `make postgres` starts only `postgres-dev` in the `video-retrieval-dev` Compose project. It publishes PostgreSQL on `127.0.0.1:5433` and uses the `video-retrieval-dev-pgdata` volume. `make init-dev` uses `video_retrieval_dev_admin` to prepare `video_retrieval_dev`, apply migration 0001 when needed, and set up the restricted `video_retrieval_dev_app` role. Repeat setup preserves the existing data and passwords. Use the same passwords for an existing volume.
 
-`make dev` checks the schema and uses the runtime role before starting Uvicorn at `127.0.0.1:8000` with reload. It saves uploads under `data/dev-videos`. The API and `make db` use the runtime role, which can read and insert video metadata and read the migration ledger.
+`make dev` checks the schema and uses the runtime role before starting Uvicorn at `127.0.0.1:8000` with reload. It saves uploads under `data/dev-videos`. The runtime role can read and insert video rows, update only `duration`, `resolution`, `fps`, and `status`, and read the migration ledger.
+
+### Grant metadata permissions on an existing development volume
+
+Fresh `make init-dev` provisioning applies the column grants. On an existing development volume, run this once as the bootstrap admin before starting the updated API. Enter the development bootstrap password at the prompt.
+
+```bash
+make postgres
+docker compose --project-name video-retrieval-dev --env-file .env.dev -f compose.dev.yaml \
+  exec postgres-dev psql -X -h 127.0.0.1 -W -U video_retrieval_dev_admin \
+  -d video_retrieval_dev --single-transaction --set=ON_ERROR_STOP=1 \
+  -c "DO \$\$ BEGIN IF current_database() <> 'video_retrieval_dev' OR current_user <> 'video_retrieval_dev_admin' THEN RAISE EXCEPTION 'Unexpected development database or role'; END IF; END \$\$;" \
+  -c 'GRANT UPDATE (duration, resolution, fps, status) ON public.videos TO video_retrieval_dev_app'
+make init-dev
+```
+
+Repeat initialization audits the grants. The grant applies only to the dedicated development instance.
 
 ### Run video uploads locally
 
@@ -113,7 +131,8 @@ Open [Swagger UI](http://127.0.0.1:8000/docs) and use **POST /videos** → **Try
 
 - Originals are saved under `data/dev-videos/<video_id>.mp4`, and the database stores the path relative to `data/dev-videos`.
 - `VIDEO_UPLOAD_MAX_BYTES` defaults to `104857600` (100 MiB) when omitted. Startup rejects values that are not positive integers. Upload accepts only MP4 and checks the actual container and a bounded initial frame sample with `ffprobe`.
-- If a PostgreSQL commit is uncertain, the application checks for the video UUID. If it still cannot confirm the outcome, it keeps the original and logs the UUID for reconciliation. Use that UUID to compare the original with the PostgreSQL record once the database is available.
+- A second FFprobe pass reads metadata from the first video stream, skipping cover art, and has an eight-second timeout. `metadata_ready` means all three fields committed. `metadata_failed` means the probe failed and the failure status committed. `uploaded` can persist after an interruption or a rolled-back metadata write. The API reconciles an uncertain metadata commit by reading the status for the UUID.
+- If the initial upload insert commit is uncertain, the application checks for the video UUID. If it still cannot confirm the outcome, it keeps the original and logs the UUID for reconciliation. Use that UUID to compare the original with the PostgreSQL record once the database is available.
 
 ```bash
 curl --fail-with-body -F 'file=@example.mp4' http://127.0.0.1:8000/videos
@@ -122,11 +141,13 @@ curl --fail-with-body -F 'file=@example.mp4' http://127.0.0.1:8000/videos
 In another terminal, run `make db` to open `psql` on `video_retrieval_dev` and compare the returned UUID with PostgreSQL:
 
 ```sql
-SELECT id, filename, status, storage_path, uploaded_at
+SELECT id, filename, status, duration, resolution, fps, storage_path, uploaded_at
 FROM public.videos ORDER BY uploaded_at DESC LIMIT 10;
 ```
 
 Use `\q` to exit and run `make test` for the in-process unit tests. These tests use database doubles and run independently of PostgreSQL. `GET /health` returning `{"status":"ok"}` confirms API liveness. Use the development startup check or PostgreSQL to verify the schema. Stop the API with Ctrl+C and PostgreSQL with `make stop`, which preserves the container's volume.
+
+Run `RUN_METADATA_POSTGRES_TESTS=1 make test` to include the M1-04 integration tests. They use Docker Compose to start a disposable development PostgreSQL instance with its own volume and loopback port, and use temporary storage for uploads.
 
 ## Local databases
 
@@ -166,3 +187,5 @@ docker compose exec -T postgres sh -c \
 ```
 
 The down script removes the version 1 record and preserves `public.schema_migrations`. Rerun the up command to verify reapplication.
+
+The M1-04 integration tests use the disposable development workflow above.

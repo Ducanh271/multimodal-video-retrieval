@@ -19,6 +19,13 @@ from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import parse_options_header
 from starlette.requests import ClientDisconnect
 
+from .video_probe import (
+    FFPROBE,
+    FFPROBE_TIMEOUT_SECONDS,
+    FILE_PROTOCOL,
+    MetadataProbeError,
+    probe_video_metadata,
+)
 from .video_repository import (
     CommitUncertain,
     PostgresVideoRepository,
@@ -140,13 +147,13 @@ def validate_mp4(path: Path) -> None:
     try:
         result = subprocess.run(
             [
-                "ffprobe", "-v", "error", "-protocol_whitelist", "file",
+                FFPROBE, "-v", "error", *FILE_PROTOCOL,
                 "-read_intervals", "%+#64", "-count_frames", "-select_streams", "V:0",
                 "-show_entries", "format=format_name:format_tags=major_brand:stream=nb_read_frames",
                 "-of", "json", str(path),
             ],
             capture_output=True,
-            timeout=8,
+            timeout=FFPROBE_TIMEOUT_SECONDS,
             check=True,
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
@@ -174,16 +181,48 @@ def store_video(
         repository.save(video)
     except CommitUncertain:
         try:
-            if repository.exists(video.id):
-                return
+            confirmed = repository.exists(video.id)
         except Exception:
+            confirmed = False
             logger.warning("PostgreSQL verification failed for upload %s", video.id)
-        # A missing row may still be uncommitted in the original database session.
-        logger.error("Retained original for reconciliation after uncertain commit: %s", video.id)
-        raise
+        if not confirmed:
+            # A missing row may still be uncommitted in the original database session.
+            logger.error("Retained original for reconciliation after uncertain commit: %s", video.id)
+            raise
     except Exception:
         destination.unlink()
         raise
+
+    extract_video_metadata(destination, video.id, repository)
+
+
+def extract_video_metadata(path: Path, video_id: UUID, repository: VideoRepository) -> None:
+    try:
+        metadata = probe_video_metadata(path)
+    except Exception as error:
+        reason = str(error) if isinstance(error, MetadataProbeError) else type(error).__name__
+        logger.warning("Metadata probe failed for video %s (%s)", video_id, reason)
+        metadata = None
+
+    target_status = "metadata_failed" if metadata is None else "metadata_ready"
+    try:
+        if metadata is None:
+            updated = repository.mark_metadata_failed(video_id)
+        else:
+            updated = repository.save_metadata(video_id, metadata)
+        if not updated:
+            logger.warning("Metadata update did not match an eligible row for video %s", video_id)
+    except CommitUncertain:
+        try:
+            status = repository.status(video_id)
+        except Exception:
+            status = None
+        if status == target_status:
+            logger.info("Confirmed metadata status %s for video %s", target_status, video_id)
+        else:
+            logger.warning("Could not confirm metadata commit for video %s", video_id)
+    except Exception as error:
+        logger.warning("Metadata persistence failed for video %s (%s)", video_id, type(error).__name__)
 
 
 async def get_video_repository() -> VideoRepository:

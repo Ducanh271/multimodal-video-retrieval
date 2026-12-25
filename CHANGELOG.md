@@ -54,3 +54,8 @@ Entries are ordered from earliest to latest.
 ## 2026-12-24 — Dedicated development PostgreSQL instance
 
 - Added a separate Compose project, volume and credentials for development. The API and `make db` use a restricted runtime role. Development Make targets report sanitized Compose failures, and the API validates the upload limit at startup.
+
+## 2026-12-25 — Video metadata extraction
+
+- Added a post-upload FFprobe pass for duration, resolution, and average FPS. Persisted metadata and readiness in one update. A post-upload failure preserves the original and the upload response.
+- Added column-level UPDATE grants for the development runtime role. Verified metadata persistence, original-file integrity, privilege boundaries, and rollback and uncertain-commit handling. All 65 tests passed, including three on disposable development PostgreSQL.

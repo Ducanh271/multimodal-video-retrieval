@@ -1,7 +1,7 @@
 # Project Status
 
-- **Last updated** — 2026-12-23
-- **Current milestone** — M0 · Project Foundation
+- **Last updated** — 2026-12-25
+- **Current milestone** — M1 · Video Ingestion
 - **Overall status** — Foundation code and configuration verified in process. MP4 upload passed PostgreSQL integration tests over TCP. Indexing and retrieval are pending.
 
 ## Completed
@@ -11,6 +11,7 @@
 - **M0-04** — Established task tracking, decision records, and the changelog.
 - **M1-02** — Verified migration 0001 up → down → up, schema and integrity checks, version guards, ledger preservation, and the application role's search path on `video_retrieval_migration_test`. The test database is at version 1 with empty business tables.
 - **M1-03** — Verified committed upload metadata, the saved original, rejected requests, database failure cleanup, and UUID reconciliation after commit errors on `video_retrieval_migration_test`. All 16 unit tests passed. A separate live PostgreSQL run passed 10 integration scenarios, including removal of the test rows and files.
+- **M1-04** — Verified extraction and atomic persistence of duration, resolution, and FPS. All 65 tests passed, including three on disposable development PostgreSQL. Existing development volumes need the [column-level grant](README.md#grant-metadata-permissions-on-an-existing-development-volume).
 
 ## Current Work
 

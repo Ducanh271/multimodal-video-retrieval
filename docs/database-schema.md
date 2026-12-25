@@ -100,15 +100,17 @@ The video row can exist before metadata extraction, so duration, FPS, and resolu
 | Field | PostgreSQL type | Nullable | Meaning |
 | --- | --- | --- | --- |
 | `filename` | TEXT | No | Original filename. |
-| `duration` | DOUBLE PRECISION | Yes | Video length in seconds when available. |
-| `fps` | DOUBLE PRECISION | Yes | Frame rate when available. |
-| `resolution` | TEXT | Yes | Frame dimensions as reported by the metadata extractor. |
+| `duration` | DOUBLE PRECISION | Yes | Positive duration in seconds. The container duration is used when the selected stream has no duration. |
+| `fps` | DOUBLE PRECISION | Yes | Positive average frame rate of the selected video stream. |
+| `resolution` | TEXT | Yes | Positive dimensions as `WIDTHxHEIGHT`, for example `1920x1080`. |
 | `storage_path` | TEXT | No | Filesystem reference to the original. |
-| `status` | TEXT | No | Indexing state. Migration 0001 leaves the allowed values unrestricted. |
+| `status` | TEXT | No | Ingestion or indexing state. Migration 0001 leaves the allowed values unrestricted. |
 | `recorded_at` | TIMESTAMPTZ | Yes | Real-world recording start, if known. |
 | `recorded_at_source` | TEXT | Yes | Source of the recording-time metadata. |
 | `recorded_at_confidence` | NUMERIC | Yes | Assessed confidence from 0 to 1 inclusive. NULL means unknown or unassessed. |
 | `uploaded_at` | TIMESTAMPTZ | No | Time when the system received the video. |
+
+An upload starts in `uploaded`. M1-04 writes all three validated metadata fields and `metadata_ready` in one update by UUID, allowed from `uploaded` or `metadata_failed`. A probe failure can move only `uploaded` to `metadata_failed`. A rolled-back database write leaves the previous state. An uncertain commit triggers a status lookup by UUID, with no follow-up write. Later indexing states are outside the metadata update predicates. [ADR-012](../DECISIONS.md#adr-012--post-upload-video-metadata)
 
 ### segments
 

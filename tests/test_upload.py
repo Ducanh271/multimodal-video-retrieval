@@ -16,6 +16,7 @@ from video_retrieval.main import app
 from video_retrieval.runtime_privileges import EFFECTIVE_PRIVILEGES, EXPECTED_PRIVILEGES
 from video_retrieval.upload_settings import DEFAULT_MAX_BYTES, UploadConfigurationError
 from video_retrieval.uploads import get_video_repository
+from video_retrieval.video_probe import MetadataProbeError, ProbedMetadata, probe_video_metadata
 from video_retrieval.video_repository import (
     CommitUncertain,
     PostgresVideoRepository,
@@ -59,6 +60,8 @@ class UploadTests(IsolatedAsyncioTestCase):
             "VIDEO_UPLOAD_MAX_BYTES": str(len(self.mp4)),
         }))
         self.repository = Mock(spec=PostgresVideoRepository)
+        self.repository.save_metadata.return_value = True
+        self.repository.mark_metadata_failed.return_value = True
 
         async def repository_override() -> PostgresVideoRepository:
             return self.repository
@@ -100,6 +103,84 @@ class UploadTests(IsolatedAsyncioTestCase):
         self.assertEqual(stored.filename, "outside.txt")
         self.assertEqual(stored.storage_path, filename)
         self.assertIsNotNone(stored.uploaded_at.utcoffset())
+        self.repository.save_metadata.assert_called_once_with(video_id, ProbedMetadata(1.0, 16, 16, 5.0))
+
+    async def test_probes_the_original_only_after_upload_is_confirmed(self) -> None:
+        def probe(path: Path) -> ProbedMetadata:
+            stored = self.repository.save.call_args.args[0]
+            self.repository.exists.assert_called_once_with(stored.id)
+            self.assertEqual(path, self.root / stored.storage_path)
+            self.assertEqual(path.read_bytes(), self.mp4)
+            return probe_video_metadata(path)
+
+        self.repository.save.side_effect = CommitUncertain()
+        self.repository.exists.return_value = True
+        with patch("video_retrieval.uploads.probe_video_metadata", side_effect=probe) as mocked_probe:
+            response = await self.post_video(self.mp4)
+        self.assertEqual(response.status_code, 201)
+        mocked_probe.assert_called_once()
+        self.repository.save_metadata.assert_called_once_with(
+            UUID(response.json()["video_id"]), ProbedMetadata(1.0, 16, 16, 5.0)
+        )
+
+    def assert_preserved_upload(self, response: Response) -> UUID:
+        self.assertEqual(response.status_code, 201)
+        video_id = UUID(response.json()["video_id"])
+        original = self.root / f"{video_id}.mp4"
+        self.assertEqual(list(self.root.iterdir()), [original])
+        self.assertEqual(original.read_bytes(), self.mp4)
+        return video_id
+
+    async def test_probe_failure_keeps_original_and_records_failure(self) -> None:
+        with patch("video_retrieval.uploads.probe_video_metadata", side_effect=MetadataProbeError("timed out")):
+            response = await self.post_video(self.mp4)
+        video_id = self.assert_preserved_upload(response)
+        self.repository.mark_metadata_failed.assert_called_once_with(video_id)
+        self.repository.save_metadata.assert_not_called()
+
+    async def test_definite_metadata_rollback_does_not_mark_probe_failure(self) -> None:
+        self.repository.save_metadata.side_effect = SerializationFailure()
+        response = await self.post_video(self.mp4)
+        video_id = self.assert_preserved_upload(response)
+        self.repository.save_metadata.assert_called_once_with(video_id, ProbedMetadata(1.0, 16, 16, 5.0))
+        self.repository.status.assert_not_called()
+        self.repository.mark_metadata_failed.assert_not_called()
+
+    async def test_initial_probe_errors_do_not_start_metadata_processing(self) -> None:
+        for failure, status, code in (
+            (FileNotFoundError(), 500, "internal_error"),
+            (subprocess.TimeoutExpired("ffprobe", 8), 422, "validation_error"),
+        ):
+            with self.subTest(status=status):
+                with patch("video_retrieval.uploads.subprocess.run", side_effect=failure), patch(
+                    "video_retrieval.uploads.probe_video_metadata"
+                ) as probe:
+                    response = await self.post_video(self.mp4)
+                self.assert_error(response, status, code)
+                probe.assert_not_called()
+                self.repository.save.assert_not_called()
+                self.assert_no_files()
+
+    async def test_failure_status_write_error_preserves_the_original(self) -> None:
+        self.repository.mark_metadata_failed.side_effect = SerializationFailure()
+        with patch("video_retrieval.uploads.probe_video_metadata", side_effect=MetadataProbeError("timed out")):
+            response = await self.post_video(self.mp4)
+        self.repository.mark_metadata_failed.assert_called_once_with(self.assert_preserved_upload(response))
+        self.repository.save_metadata.assert_not_called()
+
+    async def test_uncertain_metadata_commit_reads_status_without_another_write(self) -> None:
+        for status in ("metadata_ready", "uploaded", "indexed", None, OSError("offline")):
+            with self.subTest(status=status):
+                self.repository.reset_mock(side_effect=True)
+                self.repository.save_metadata.side_effect = CommitUncertain()
+                self.repository.status.side_effect = status if isinstance(status, Exception) else None
+                self.repository.status.return_value = status
+                response = await self.post_video(self.mp4)
+                video_id = self.assert_preserved_upload(response)
+                self.repository.status.assert_called_once_with(video_id)
+                self.repository.save_metadata.assert_called_once()
+                self.repository.mark_metadata_failed.assert_not_called()
+                (self.root / f"{video_id}.mp4").unlink()
 
     async def test_rejects_empty_oversized_invalid_and_non_mp4_files(self) -> None:
         cases = {
@@ -196,6 +277,8 @@ class UploadTests(IsolatedAsyncioTestCase):
                 self.assert_error(response, 500, "internal_error")
                 stored = self.repository.save.call_args.args[0]
                 self.repository.exists.assert_called_once_with(stored.id)
+                self.repository.save_metadata.assert_not_called()
+                self.repository.mark_metadata_failed.assert_not_called()
                 original = self.root / stored.storage_path
                 self.assertEqual(list(self.root.iterdir()), [original])
                 self.assertEqual(original.read_bytes(), self.mp4)
@@ -246,6 +329,31 @@ class PostgresVideoRepositoryTests(TestCase):
             self.connection.execute.assert_called_with(
                 "SELECT 1 FROM videos WHERE id = %s", (self.video.id,)
             )
+
+    def test_metadata_columns_and_ready_status_are_written_in_one_guarded_statement(self) -> None:
+        self.connection.execute.return_value.rowcount = 1
+        self.assertTrue(self.repository.save_metadata(self.video.id, ProbedMetadata(1.0, 16, 16, 5.0)))
+        self.connection.execute.assert_called_once()
+        query, params = self.connection.execute.call_args.args
+        self.assertIn("SET duration = %s, resolution = %s, fps = %s, status = 'metadata_ready'", query)
+        self.assertIn("WHERE id = %s AND status IN ('uploaded', 'metadata_failed')", query)
+        self.assertEqual(params, (1.0, "16x16", 5.0, self.video.id))
+        self.connection.commit.assert_called_once()
+
+    def test_probe_failure_update_changes_only_uploaded_status(self) -> None:
+        self.connection.execute.return_value.rowcount = 0
+        self.assertFalse(self.repository.mark_metadata_failed(self.video.id))
+        query, params = self.connection.execute.call_args.args
+        self.assertIn("SET status = 'metadata_failed'", query)
+        self.assertIn("WHERE id = %s AND status = 'uploaded'", query)
+        self.assertEqual(params, (self.video.id,))
+
+    def test_status_queries_by_uuid(self) -> None:
+        self.connection.execute.return_value.fetchone.return_value = ("uploaded",)
+        self.assertEqual(self.repository.status(self.video.id), "uploaded")
+        self.connection.execute.assert_called_once_with(
+            "SELECT status FROM public.videos WHERE id = %s", (self.video.id,)
+        )
 
 
 class DatabaseTargetTests(TestCase):
